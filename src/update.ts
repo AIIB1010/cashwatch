@@ -86,10 +86,35 @@ export function canAutoInstall(root = projectRootDir(), platform: NodeJS.Platfor
   return platform === 'win32' && fs.existsSync(path.join(root, 'runtime', 'node.exe')) && fs.existsSync(path.join(root, 'windows', 'update.ps1'));
 }
 
-/** מפעיל את סקריפט העדכון (מנותק מהתהליך הזה), שעוצר את התוכנה, מריץ את המתקין בשקט ומפעיל מחדש. אחרי הקריאה התוכנה צפויה להיסגר. */
-export function launchUpdater(installer: string, root = projectRootDir()): void {
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** מפעיל את סקריפט העדכון ומחכה לאישור שהוא באמת התחיל, לפני שסוגרים את התוכנה. */
+export async function launchUpdater(installer: string, root = projectRootDir()): Promise<void> {
   const script = path.join(root, 'windows', 'update.ps1');
-  spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script, '-Installer', installer, '-Root', root], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+  if (!fs.existsSync(script)) throw new Error('סקריפט העדכון חסר בהתקנה');
+  if (!fs.existsSync(installer)) throw new Error('קובץ המתקין שהורד לא נמצא');
+  const status = path.join(root, 'data', 'update-launch.json');
+  try { fs.rmSync(status, { force: true }); } catch { /* ייתכן שהקובץ נעול – הסקריפט עדיין יכתוב יומן */ }
+  // נתיב מלא מונע כשל שקט אם PATH של תהליך ה-Node אינו כולל את PowerShell.
+  const powerShell = process.env.SystemRoot ? path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : 'powershell.exe';
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(powerShell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script, '-Installer', installer, '-Root', root, '-StatusFile', status], { detached: true, stdio: 'ignore', windowsHide: true });
+    child.once('error', (e) => reject(new Error(`לא ניתן להפעיל את עדכון Windows: ${e.message}`)));
+    child.once('spawn', () => { child.unref(); resolve(); });
+  });
+  // "spawn" מאשר שתהליך PowerShell נוצר, אך לא שהוא הצליח לטעון את הסקריפט. מחכים לחותמת ממנו.
+  for (let i = 0; i < 50; i++) {
+    try {
+      const state = JSON.parse(fs.readFileSync(status, 'utf8')) as { state?: string; message?: string };
+      if (state?.state === 'started') return;
+      if (state?.state === 'failed') throw new Error(state.message || 'סקריפט העדכון נכשל לפני ההתקנה');
+    } catch (e) {
+      if (e instanceof SyntaxError) { /* כתיבה תוך כדי – נחכה לסבב הבא */ }
+      else if (e instanceof Error && !/ENOENT/.test(e.message)) throw e;
+    }
+    await sleep(100);
+  }
+  throw new Error('סקריפט העדכון לא התחיל. נסה שוב או הורד את המתקין מדף ה-Release.');
 }
 
 const KV_CHECK = 'update_info';

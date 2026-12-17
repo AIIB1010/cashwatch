@@ -223,7 +223,7 @@ export function createApp(ctx: AppContext, hooks: { onScheduleChange?: () => voi
         const file = await downloadInstaller(info, path.join(ctx.dataDir, 'updates'));
         applyState = { state: 'installing', message: 'מתקין… התוכנה תיסגר ותיפתח מחדש (נתונים והגדרות נשמרים)' };
         ctx.log(`⬆️ מעדכן ל-${info.latest}`);
-        launchUpdater(file, projectRootDir());
+        await launchUpdater(file, projectRootDir());
         setTimeout(() => process.exit(0), 1500);
       } catch (e) {
         applyState = { state: 'error', message: e instanceof Error ? e.message : String(e) };
