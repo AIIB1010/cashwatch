@@ -28,6 +28,10 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS source_log (id INTEGER PRIMARY KEY AUTOINCREMENT, source_id TEXT, at TEXT, ok INTEGER, error_type TEXT, duration_ms INTEGER);
 CREATE INDEX IF NOT EXISTS ix_sl ON source_log(source_id, id);
+CREATE TABLE IF NOT EXISTS card_charge_overrides (
+  source_id TEXT NOT NULL, funding_account TEXT NOT NULL, charge_date TEXT NOT NULL, amount_cents INTEGER NOT NULL,
+  confirmed_at TEXT NOT NULL,
+  PRIMARY KEY(source_id, funding_account, charge_date, amount_cents));
 `;
 
 export interface SourceStatusRow {
@@ -139,6 +143,19 @@ export class Store {
       installmentNo: (r.installment_no as number | null) ?? null, installmentTotal: (r.installment_total as number | null) ?? null,
       category: (r.category as string | null) ?? null, identifier: (r.identifier as string | null) ?? null, txnType: (r.txn_type as string | null) ?? null,
     }));
+  }
+
+  // ---------- אישורי חיובי אשראי ידניים ----------
+  confirmCardCharge(sourceId: string, fundingAccount: string, date: ISODate, amount: number, atIso: string): void {
+    const cents = Math.round(amount * 100);
+    this.db.prepare('INSERT INTO card_charge_overrides(source_id,funding_account,charge_date,amount_cents,confirmed_at) VALUES(?,?,?,?,?) ON CONFLICT(source_id,funding_account,charge_date,amount_cents) DO UPDATE SET confirmed_at=excluded.confirmed_at').run(sourceId, fundingAccount, date, cents, atIso);
+  }
+  unconfirmCardCharge(sourceId: string, fundingAccount: string, date: ISODate, amount: number): boolean {
+    return this.db.prepare('DELETE FROM card_charge_overrides WHERE source_id=? AND funding_account=? AND charge_date=? AND amount_cents=?').run(sourceId, fundingAccount, date, Math.round(amount * 100)).changes > 0;
+  }
+  confirmedCardChargeKeys(): Set<string> {
+    const rows = this.db.prepare('SELECT source_id, funding_account, charge_date, amount_cents FROM card_charge_overrides').all() as Array<Record<string, unknown>>;
+    return new Set(rows.map((r) => `${r.source_id as string}|${r.funding_account as string}|${r.charge_date as string}|${r.amount_cents as number}`));
   }
 
   // ---------- הוראות קבועות ----------

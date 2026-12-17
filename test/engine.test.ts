@@ -112,6 +112,26 @@ test('שורת בנק לא מתאימה לא נחשבת חיוב אשראי (ה�
   assert.equal(r.cardCharges[0]!.state, 'missing');
 });
 
+test('חיוב כרטיס בשם שונה מזוהה לפי סכום, תאריך וסימון כללי של כרטיס', () => {
+  const r = analyze(base({
+    cardSources: [card({ billingDay: 2 })],
+    cardTxns: [tx('1234', '2026-10-05', -2000, 'קניות', { sourceId: 'C', processedDate: '2026-11-02' })],
+    bankTxns: [tx('A', '2026-11-06', -2000, 'חיוב כרטיס חודשי')],
+  }));
+  assert.equal(r.cardCharges[0]!.state, 'matched');
+  assert.equal(r.cardCharges[0]!.matchedByAmount, true);
+});
+
+test('אישור ידני מסיר חיוב אשראי שכבר ירד מהתחזית', () => {
+  const charge = tx('1234', '2026-10-05', -2000, 'קניות', { sourceId: 'C', processedDate: '2026-11-02' });
+  const first = analyze(base({ cardSources: [card({ billingDay: 2 })], cardTxns: [charge] }));
+  const key = first.cardCharges[0]!.key;
+  const r = analyze(base({ cardSources: [card({ billingDay: 2 })], cardTxns: [charge], confirmedCardCharges: new Set([key]) }));
+  assert.equal(r.cardCharges[0]!.state, 'matched');
+  assert.equal(r.cardCharges[0]!.manualConfirmed, true);
+  assert.equal(r.findings.some((f) => f.kind === 'card-not-charged'), false);
+});
+
 test('עסקאות ממתינות משויכות למועד החיוב הקרוב ומסומנות כהערכה', () => {
   const r = analyze(base({
     cardSources: [card({ billingDay: 10 })],

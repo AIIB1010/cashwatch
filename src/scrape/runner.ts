@@ -15,6 +15,10 @@ export interface SourceResult {
   error?: string;
   txnCount?: number;
   durationMs: number;
+  /** האתר ביקש CAPTCHA/אימות אנושי; האפליקציה תפתח חלון למשתמש */
+  needsUserVerification?: boolean;
+  /** כתובת דף הכשל, מאותו פרופיל דפדפן */
+  failureUrl?: string;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -156,9 +160,10 @@ async function scrapeAllLocked(deps: RunnerDeps): Promise<SourceResult[]> {
     const nowIso = new Date().toISOString();
     if (!outcome.ok) {
       const msg = `${outcome.errorType}: ${outcome.errorMessage}`;
+      if (outcome.failureUrl) store.setKv(`failure_url:${src.id}`, outcome.failureUrl);
       store.markFailure(src.id, nowIso, msg, dur);
       deps.progress?.({ sourceId: src.id, label: src.label, state: 'failed', message: msg.split('\n')[0] });
-      results.push({ sourceId: src.id, ok: false, attempts, error: msg, durationMs: dur });
+      results.push({ sourceId: src.id, ok: false, attempts, error: msg, durationMs: dur, needsUserVerification: outcome.needsUserVerification, failureUrl: outcome.failureUrl });
       continue;
     }
 
@@ -184,6 +189,7 @@ async function scrapeAllLocked(deps: RunnerDeps): Promise<SourceResult[]> {
       }
       txnCount = store.replaceTxns(src.id, src.kind, since, all);
       store.markSuccess(src.id, nowIso, dur);
+      store.setKv(`failure_url:${src.id}`, '');
       if (needLong) store.setKv(`history_ok:${src.id}`, nowIso);
       results.push({ sourceId: src.id, ok: true, attempts, txnCount, durationMs: dur });
       log(`[${src.id}] הצליח: ${txnCount} תנועות`);

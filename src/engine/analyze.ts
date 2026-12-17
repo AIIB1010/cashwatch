@@ -34,11 +34,21 @@ export interface AnalyzeInput {
   recurring: RecurringItem[];
   /** כמה ימים אחורה בודקים אם דבר צפוי באמת קרה */
   lookbackDays?: number;
+  /** חיובי אשראי שהמשתמש אישר ידנית שכבר ירדו */
+  confirmedCardCharges?: Set<string>;
 }
 
 const DEFAULT_LOOKBACK = 14;
 const CARD_LOOKBACK = 12;
 const CARD_GRACE = 3;
+// גם אם שם המנפיק השתנה, בנקים בדרך כלל משאירים אחד מהסימנים האלה.
+// אין התאמה לפי סכום בלבד: אחרת שכר דירה/העברה באותו סכום עלולים להיספר כחיוב כרטיס.
+const GENERIC_CARD_LINE = /(?:כרטיס\s*(?:אשראי)?|חיוב\s*(?:אשראי|כרטיס)|כ["״']?א\.?|credit\s*card|card\s*charge)/i;
+
+/** מזהה לחיוב אשראי אחד. הסכום הוא חלק ממנו כדי שסימון ישן לא יסתיר חיוב שסכומו השתנה. */
+export function cardChargeKey(sourceId: string, fundingAccount: string, date: ISODate, amount: number): string {
+  return `${sourceId}|${fundingAccount}|${date}|${Math.round(amount * 100)}`;
+}
 
 export function makeMatcher(pattern: string | null | undefined): ((s: string) => boolean) | null {
   if (!pattern || !pattern.trim()) return null;
@@ -150,6 +160,7 @@ export function buildCardCharges(
   cardTxns: Txn[],
   bankTxns: Txn[],
   used: Set<string>,
+  confirmed: Set<string> = new Set(),
 ): CardCharge[] {
   const out: CardCharge[] = [];
   for (const src of cardSources) {
@@ -190,6 +201,7 @@ export function buildCardCharges(
     for (const g of [...groups.values()].sort((a, b) => (a.date < b.date ? -1 : 1))) {
       if (Math.abs(g.sum) < 1) continue;
       const base = {
+        key: cardChargeKey(src.id, g.funding, g.date, g.sum),
         sourceId: src.id,
         label: src.label,
         fundingAccount: g.funding,
@@ -202,18 +214,26 @@ export function buildCardCharges(
         out.push({ ...base, state: 'upcoming' });
         continue;
       }
-      const hi = addDays(g.date, 5) < today ? addDays(g.date, 5) : today;
-      const cands = bankTxns.filter(
-        (t) =>
-          t.accountRef === g.funding &&
-          !used.has(t.id) &&
-          t.date >= addDays(g.date, -2) &&
-          t.date <= hi &&
-          Math.sign(t.amount) === Math.sign(g.sum) &&
-          (!matcher || matcher(`${t.description} ${t.memo}`)),
-      );
+      if (confirmed.has(base.key)) {
+        out.push({ ...base, state: 'matched', manualConfirmed: true });
+        continue;
+      }
+      // בבנקים מסוימים התאריך המוצג הוא תאריך ערך/סליקה ולא תאריך החיוב בכרטיס.
+      // בודקים את שני התאריכים בטווח רחב, אך עדיין דורשים תיאור מתאים או התאמה יחידה ומדויקת בסכום.
+      const lo = addDays(g.date, -5);
+      const hi = addDays(g.date, 10) < today ? addDays(g.date, 10) : today;
+      const isNear = (t: Txn) => [t.date, t.processedDate].some((d) => d >= lo && d <= hi);
+      const nearby = bankTxns.filter((t) => t.accountRef === g.funding && !used.has(t.id) && isNear(t) && Math.sign(t.amount) === Math.sign(g.sum));
+      const cands = nearby.filter((t) => !matcher || matcher(`${t.description} ${t.memo}`));
       if (!cands.length) {
-        out.push({ ...base, state: today <= addDays(g.date, CARD_GRACE) ? 'due' : 'missing' });
+        const tolerance = Math.max(10, Math.abs(g.sum) * 0.015);
+        const exact = nearby.filter((t) => Math.abs(t.amount - g.sum) <= tolerance && GENERIC_CARD_LINE.test(`${t.description} ${t.memo}`));
+        // ניסוח הבנק לעתים משתנה. התאמה יחידה לפי סכום, תאריך וסימן כללי של חיוב כרטיס מספיקה;
+        // אם יש כמה מועמדים או שאין סימן כזה, לא מנחשים ומציגים אפשרות סימון ידני.
+        if (exact.length === 1) {
+          used.add(exact[0]!.id);
+          out.push({ ...base, state: 'matched', bankAmount: Math.round(exact[0]!.amount * 100) / 100, matchedByAmount: true });
+        } else out.push({ ...base, state: today <= addDays(g.date, CARD_GRACE) ? 'due' : 'missing' });
         continue;
       }
       const bankSum = cands.reduce((s, t) => s + t.amount, 0);
@@ -285,7 +305,7 @@ export function analyze(input: AnalyzeInput): Analysis {
   const labelOf = new Map(input.accounts.map((a) => [a.id, a.label]));
 
   // סדר חשוב: חיובי אשראי קודם (הם "תופסים" שורות בנק), ואז הוראות קבועות
-  const cardCharges = buildCardCharges(today, input.cardSources, input.cardTxns, input.bankTxns, used);
+  const cardCharges = buildCardCharges(today, input.cardSources, input.cardTxns, input.bankTxns, used, input.confirmedCardCharges);
   const occurrences = reconcileRecurring(input.recurring, input.bankTxns, today, horizonEnd, lookback, used);
 
   const tomorrow = addDays(today, 1);

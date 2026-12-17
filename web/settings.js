@@ -77,7 +77,7 @@ function sourceRow(src, bankLabel) {
           failed ? h('a', { class: 'small', style: 'margin-inline-start:8px', href: `/api/failures/${src.id}`, target: '_blank', rel: 'noopener' }, 'צילום מסך של הכישלון ↗') : null))),
     h('div', { class: 'src-actions' },
       h('button', { class: 'btn', onclick: () => startJob(src, 'test') }, 'בדוק חיבור'),
-      h('button', { class: 'btn' + (src.hasProfile ? '' : ' primary'), title: 'פותח חלון דפדפן במחשב הזה כדי להתחבר פעם אחת (כולל קוד אימות), והבנק זוכר את המכשיר', onclick: () => startJob(src, 'browser-login') }, 'כניסה ראשונה'),
+      h('button', { class: 'btn' + (failed || !src.hasProfile ? ' primary' : ''), title: failed ? 'פותח את דף הכשל האחרון באותו פרופיל כדי להשלים אימות או כניסה' : 'פותח חלון דפדפן במחשב הזה כדי להתחבר פעם אחת (כולל קוד אימות), והבנק זוכר את המכשיר', onclick: () => startJob(src, 'browser-login') }, failed ? 'פתח אימות/דף כשל' : 'כניסה ראשונה'),
       h('button', { class: 'btn', onclick: () => openSourceDialog(src.kind, src) }, 'עריכה'),
       h('button', { class: 'btn danger', onclick: () => removeSource(src) }, 'מחיקה')),
     jobBox);

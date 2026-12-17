@@ -53,8 +53,23 @@ export class RealScrapeProvider implements ScrapeProvider {
     // One Zero: אימות דו-שלבי בעזרת טוקן ארוך-טווח (otpLongTermToken) – נוצר פעם אחת ב-otp-setup
     (globalThis as { __cashwatchLoggedOut?: boolean }).__cashwatchLoggedOut = false;
     let result;
+    let failureUrl: string | undefined;
+    let needsUserVerification = false;
     try {
       result = await scraper.scrape(creds as never);
+      if (!result.success) {
+        // שומרים את כתובת דף הכשל מאותו פרופיל. כך אפשר לפתוח למשתמש את דף האימות עצמו,
+        // ולא להתחיל שוב מדף הבית. אין ניסיון לפתור CAPTCHA אוטומטית.
+        const pages = await browser.pages();
+        for (const page of pages) {
+          const url = page.url();
+          if (/^https?:\/\//i.test(url) && !failureUrl) failureUrl = url;
+          try {
+            const text = await page.evaluate(() => document.body?.innerText ?? '');
+            if (/(captcha|recaptcha|hcaptcha|i['’]?m not a robot|אני\s+לא\s+רובוט|אימות\s+אנושי|verify you are human|security check)/i.test(text)) needsUserVerification = true;
+          } catch { /* הדף נסגר תוך כדי הכשל */ }
+        }
+      }
     } finally {
       req.signal?.removeEventListener('abort', kill);
       await browser.close().catch(() => {});
@@ -63,18 +78,18 @@ export class RealScrapeProvider implements ScrapeProvider {
     if (!result.success) {
       const msg = result.errorMessage ?? '';
       if ((globalThis as { __cashwatchLoggedOut?: boolean }).__cashwatchLoggedOut) {
-        return { ok: false, errorType: 'SESSION_CONFLICT', errorMessage: 'הבנק הציג דף יציאה (התחברות אחרת פתוחה)' };
+        return { ok: false, errorType: 'SESSION_CONFLICT', errorMessage: 'הבנק הציג דף יציאה (התחברות אחרת פתוחה)', failureUrl, needsUserVerification };
       }
       if (/Cannot find module|MODULE_NOT_FOUND|ERR_MODULE_NOT_FOUND/i.test(msg)) {
-        return { ok: false, errorType: 'INTERNAL', errorMessage: `תקלה בהתקנת התוכנה (חסר קובץ): ${msg.slice(0, 160)}` };
+        return { ok: false, errorType: 'INTERNAL', errorMessage: `תקלה בהתקנת התוכנה (חסר קובץ): ${msg.slice(0, 160)}`, failureUrl, needsUserVerification };
       }
       if (/CASHWATCH_BAD_CREDENTIALS/.test(msg)) {
-        return { ok: false, errorType: 'INVALID_PASSWORD', errorMessage: 'האתר הציג שהפרטים שגויים' };
+        return { ok: false, errorType: 'INVALID_PASSWORD', errorMessage: 'האתר הציג שהפרטים שגויים', failureUrl, needsUserVerification };
       }
       if (/net::ERR_|Not attached to an active page|ERR_NAME_NOT_RESOLVED|ERR_CONNECTION|Navigation failed|Target closed/i.test(msg)) {
-        return { ok: false, errorType: 'NETWORK', errorMessage: `האתר לא נגיש או שהחיבור נחסם (${msg.slice(0, 120)})` };
+        return { ok: false, errorType: 'NETWORK', errorMessage: `האתר לא נגיש או שהחיבור נחסם (${msg.slice(0, 120)})`, failureUrl, needsUserVerification };
       }
-      return { ok: false, errorType: String(result.errorType ?? 'GENERIC'), errorMessage: result.errorMessage ?? 'שגיאה לא ידועה' };
+      return { ok: false, errorType: String(result.errorType ?? 'GENERIC'), errorMessage: result.errorMessage ?? 'שגיאה לא ידועה', failureUrl, needsUserVerification };
     }
     // בנק שלא החזיר יתרה: שומרים "מועמדים" (שם שדה + ערך) שהמשתמש יוכל לבחור מהם. בלי ערכים אחרים של החשבון.
     for (const a of result.accounts ?? []) {

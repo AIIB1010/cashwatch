@@ -8,7 +8,7 @@ export interface ScrapedAccount {
 
 export type ScrapeOutcome =
   | { ok: true; accounts: ScrapedAccount[] }
-  | { ok: false; errorType: string; errorMessage: string };
+  | { ok: false; errorType: string; errorMessage: string; failureUrl?: string; needsUserVerification?: boolean };
 
 export interface ScrapeRequest {
   sourceId: string;

@@ -333,7 +333,8 @@ export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks
     if (isRunning() || hasRunningJob()) return fail(res, 409, 'פעולה אחרת מתבצעת כרגע. נסה שוב בעוד רגע.');
     const job = newJob('login', id);
     job.message = 'פותח חלון דפדפן…';
-    void ctx.provider.interactiveLogin({ provider: src.provider, profileDir: profileDir(id), onOpen: () => { job.message = 'החלון נפתח במחשב. התחבר, ואחרי שנכנסת לחשבון – סגור את החלון.'; } })
+    const failedUrl = ctx.store.getKv(`failure_url:${id}`) || undefined;
+    void ctx.provider.interactiveLogin({ provider: src.provider, profileDir: profileDir(id), url: failedUrl, onOpen: () => { job.message = failedUrl ? 'נפתח דף הכשל האחרון. השלם את האימות/הכניסה ואז סגור את החלון.' : 'החלון נפתח במחשב. התחבר, ואחרי שנכנסת לחשבון – סגור את החלון.'; } })
       .then(() => { job.state = 'done'; job.message = 'החלון נסגר. אוסף נתונים עכשיו (אם הבנק עוד רואה התחברות פתוחה, ננסה שוב אחרי כמה דקות).'; })
       .catch((e: unknown) => { job.state = 'error'; job.error = e instanceof Error ? e.message : String(e); })
       .finally(() => { job.finishedAt = new Date().toISOString(); });

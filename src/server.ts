@@ -155,6 +155,23 @@ export function createApp(ctx: AppContext, hooks: { onScheduleChange?: () => voi
     res.json({ ok: true });
   }));
 
+  const cardChargeConfirmation = z.object({
+    sourceId: z.string().regex(/^[a-zA-Z0-9_-]+$/),
+    fundingAccount: z.string().regex(/^[a-zA-Z0-9_-]+$/),
+    date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    amount: z.number().finite().negative(),
+  });
+  app.post('/api/card-charges/confirm', handle((req, res) => {
+    const c = cardChargeConfirmation.parse(req.body);
+    if (!ctx.config.cards.some((x) => x.id === c.sourceId) || !ctx.config.banks.some((x) => x.id === c.fundingAccount)) return void res.status(404).json({ error: 'חיוב או חשבון לא נמצאו' });
+    ctx.store.confirmCardCharge(c.sourceId, c.fundingAccount, c.date, c.amount, new Date().toISOString());
+    res.json({ ok: true });
+  }));
+  app.delete('/api/card-charges/confirm', handle((req, res) => {
+    const c = cardChargeConfirmation.parse(req.body);
+    res.json({ ok: ctx.store.unconfirmCardCharge(c.sourceId, c.fundingAccount, c.date, c.amount) });
+  }));
+
   // לוגו של ספק (בנק/אשראי) – מורד פעם אחת מהאתר הרשמי ונשמר מקומית; 404 = מציגים מונוגרמה
   app.get('/api/logos/:provider', async (req, res) => {
     const provider = String(req.params.provider);

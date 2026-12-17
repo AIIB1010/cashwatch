@@ -126,6 +126,8 @@ export interface Occurrence {
 }
 
 export interface CardCharge {
+  /** מזהה יציב של חשבון החיוב, לשימוש בסימון ידני */
+  key: string;
   sourceId: string;
   label: string;
   fundingAccount: string;
@@ -137,6 +139,10 @@ export interface CardCharge {
   estimated: boolean;
   state: OccurrenceState | 'mismatch';
   bankAmount?: number;
+  /** המשתמש אישר ידנית שהחיוב כבר נראה בחשבון */
+  manualConfirmed?: boolean;
+  /** ההתאמה האוטומטית נסמכה על סכום ותאריך, כשהניסוח בבנק לא זוהה */
+  matchedByAmount?: boolean;
 }
 
 export type Severity = 'critical' | 'warning' | 'info';

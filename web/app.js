@@ -232,13 +232,19 @@ function renderCards() {
   const bankLabel = new Map(state.banks.map((b) => [b.id, b.label]));
   if (!rows.length) return void t.replaceChildren(h('tbody', {}, h('tr', {}, h('td', { class: 'empty' }, 'אין חיובי אשראי להצגה'))));
   t.replaceChildren(
-    h('thead', {}, h('tr', {}, ...['תאריך חיוב', 'כרטיס', 'יורד מחשבון', 'סכום', 'עסקאות', 'סטטוס'].map((x) => h('th', {}, x)))),
+    h('thead', {}, h('tr', {}, ...['תאריך חיוב', 'כרטיס', 'יורד מחשבון', 'סכום', 'עסקאות', 'סטטוס', 'פעולה'].map((x) => h('th', {}, x)))),
     h('tbody', {}, rows.map((c) => {
       const [cls, label] = CARD_STATE[c.state] || ['neutral', c.state];
       return h('tr', {}, h('td', {}, dmy(c.date)), h('td', {}, c.label), h('td', {}, bankLabel.get(c.fundingAccount) || c.fundingAccount),
         h('td', { class: 'num neg' }, ils(c.amount)), h('td', {}, String(c.txnCount)),
         h('td', {}, h('span', { class: `tag ${cls}` }, label), c.estimated ? h('span', { class: 'tag warn', title: 'כולל עסקאות שעדיין ממתינות לחיוב' }, ' הערכה') : null,
-          c.state === 'mismatch' ? h('span', { class: 'muted small' }, ` בבנק: ${ils(c.bankAmount)}`) : null));
+          c.state === 'mismatch' ? h('span', { class: 'muted small' }, ` בבנק: ${ils(c.bankAmount)}`) : null,
+          c.matchedByAmount ? h('span', { class: 'muted small', title: 'שם החיוב בבנק היה שונה; ההתאמה נעשתה לפי סכום ותאריך' }, ' זוהה לפי סכום') : null),
+        h('td', {}, c.manualConfirmed
+          ? h('button', { class: 'btn small ghost', title: 'החזר את החיוב לבדיקה אוטומטית', onclick: async () => { await api('/api/card-charges/confirm', { method: 'DELETE', body: JSON.stringify(c) }); await load(true); } }, 'בטל סימון')
+          : (c.state === 'due' || c.state === 'missing' || c.state === 'mismatch')
+            ? h('button', { class: 'btn small', title: 'סמן רק אם בדקת בדף הבנק שהחיוב כבר ירד', onclick: async () => { if (confirm('לסמן את החיוב ככזה שכבר ירד?')) { await api('/api/card-charges/confirm', { method: 'POST', body: JSON.stringify(c) }); await load(true); } } }, 'כבר ירד')
+            : null));
     })));
 }
 
