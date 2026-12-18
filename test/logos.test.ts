@@ -40,9 +40,10 @@ test('לוגו: תשובה שאינה תמונה (HTML / SVG) נדחית, ספק
 test('זיהוי שורת חיוב: ישראכרט כולל אמריקן אקספרס, אלא אם הוגדר מקור נפרד של אמריקן אקספרס', async () => {
   const { effectiveChargeMatch } = await import('../src/config.ts');
   assert.match(effectiveChargeMatch({ provider: 'isracard' }, [{ provider: 'isracard' }])!, /אמריקן/);
-  assert.equal(effectiveChargeMatch({ provider: 'isracard' }, [{ provider: 'isracard' }, { provider: 'amex' }]), 'ישראכרט|isracard');
+  assert.match(effectiveChargeMatch({ provider: 'isracard' }, [{ provider: 'isracard' }, { provider: 'amex' }])!, /מסטר/);
   assert.equal(effectiveChargeMatch({ provider: 'isracard', chargeMatch: 'xyz' }, [{ provider: 'amex' }]), 'xyz');
   assert.match(effectiveChargeMatch({ provider: 'amex' }, [{ provider: 'amex' }])!, /אמקס/);
+  assert.match(effectiveChargeMatch({ provider: 'visaCal' }, [{ provider: 'visaCal' }])!, /דינרס/);
 });
 
 test('אייקון שהמשתמש העלה מחליף את הקיים; קובץ שאינו תמונה נדחה; איפוס מוחק', async () => {

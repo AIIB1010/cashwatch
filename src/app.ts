@@ -135,6 +135,8 @@ interface RunOpts {
   /** ריצה ידנית מהירה: בלי השהיות ובלי ניסיונות חוזרים ארוכים – מדווחת כשל מיד */
   quick?: boolean;
   ignoreGap?: boolean;
+  /** אוסף רק מקורות ספציפיים (למשל רענון לילה של כרטיסים לפני חיוב) */
+  only?: string[];
 }
 
 async function doRun(ctx: AppContext, trigger: string, opts: RunOpts): Promise<RunSummary> {
@@ -146,7 +148,7 @@ async function doRun(ctx: AppContext, trigger: string, opts: RunOpts): Promise<R
     const today = todayIn(config.timezone, ctx.nowFn?.() ?? new Date());
     const sources = opts.skipScrape
       ? []
-      : await scrapeAll({ config, secrets: ctx.secrets, store, provider: ctx.provider, dataDir: ctx.dataDir, today, log, fast: ctx.fast || opts.quick, force: opts.force, ignoreGap: opts.ignoreGap, attempts: opts.quick ? 1 : undefined,
+      : await scrapeAll({ config, secrets: ctx.secrets, store, provider: ctx.provider, dataDir: ctx.dataDir, today, log, fast: ctx.fast || opts.quick, force: opts.force, ignoreGap: opts.ignoreGap, only: opts.only, attempts: opts.quick ? 1 : undefined,
         progress: (e) => { if (progress) progress.items[e.sourceId] = { label: e.label, state: e.state, message: e.message }; }, shouldCancel: () => !!progress?.cancel });
 
     // CAPTCHA הוא מנגנון אבטחה של האתר: לא פותרים אותו אוטומטית. אם זוהה, פותחים למשתמש

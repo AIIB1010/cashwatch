@@ -130,10 +130,14 @@ export interface CardCharge {
   key: string;
   sourceId: string;
   label: string;
+  /** 4 ספרות אחרונות של הכרטיס, כאשר כניסה אחת מחזירה כמה כרטיסים */
+  cardRef?: string;
   fundingAccount: string;
   date: ISODate;
   /** שלילי */
   amount: number;
+  /** הסכום שחושב מפירוט הכרטיס לפני שהופיעה שורת החיוב הסופית בבנק */
+  expectedAmount?: number;
   txnCount: number;
   /** true אם חלק מהסכום הוא עסקאות "ממתינות" ללא תאריך חיוב סופי */
   estimated: boolean;

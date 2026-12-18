@@ -235,7 +235,7 @@ function renderCards() {
     h('thead', {}, h('tr', {}, ...['תאריך חיוב', 'כרטיס', 'יורד מחשבון', 'סכום', 'עסקאות', 'סטטוס', 'פעולה'].map((x) => h('th', {}, x)))),
     h('tbody', {}, rows.map((c) => {
       const [cls, label] = CARD_STATE[c.state] || ['neutral', c.state];
-      return h('tr', {}, h('td', {}, dmy(c.date)), h('td', {}, c.label), h('td', {}, bankLabel.get(c.fundingAccount) || c.fundingAccount),
+      return h('tr', {}, h('td', {}, dmy(c.date)), h('td', {}, c.label, c.cardRef ? ` ••${c.cardRef}` : ''), h('td', {}, bankLabel.get(c.fundingAccount) || c.fundingAccount),
         h('td', { class: 'num neg' }, ils(c.amount)), h('td', {}, String(c.txnCount)),
         h('td', {}, h('span', { class: `tag ${cls}` }, label), c.estimated ? h('span', { class: 'tag warn', title: 'כולל עסקאות שעדיין ממתינות לחיוב' }, ' הערכה') : null,
           c.state === 'mismatch' ? h('span', { class: 'muted small' }, ` בבנק: ${ils(c.bankAmount)}`) : null,

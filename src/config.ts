@@ -6,10 +6,11 @@ export const CARD_PROVIDERS = ['isracard', 'amex', 'max', 'visaCal', 'behatsdaa'
 /** ביטויים שמזהים בדרך כלל את שורת החיוב של חברת האשראי בתנועות הבנק */
 export const DEFAULT_CHARGE_MATCH: Record<string, string> = {
   // באתר ישראכרט מופיעים גם כרטיסי אמריקן אקספרס שהחברה מנפיקה, והחיוב שלהם בבנק נקרא "אמריקן אקספרס"
-  isracard: 'ישראכרט|isracard|אמריקן|אמקס|amex|american',
-  amex: 'אמריקן|אמקס|amex|american',
+  // בבנקים שמות החיוב לעתים הם מותג הכרטיס ולא שם המנפיק: "מסטרקרד" ו"פרימיום אקספרס".
+  isracard: 'ישראכרט|isracard|מסטר ?קרד|master ?card|אמריקן|אמקס|amex|american',
+  amex: 'אמריקן|אמקס|amex|american|אקספרס|express',
   max: 'מקס|max|לאומי ?קארד|leumi ?card',
-  visaCal: 'כאל|ויזה|visa|\\bcal\\b',
+  visaCal: 'כאל|ויזה|visa|\\bcal\\b|דינרס|דיינרס|diners',
   behatsdaa: 'בהצדעה',
   beyahadBishvilha: 'ביחד',
 };
@@ -18,7 +19,8 @@ export const DEFAULT_CHARGE_MATCH: Record<string, string> = {
  *  ישראכרט מכסה גם "אמריקן אקספרס" (כרטיס שמונפק בישראכרט), אלא אם הוגדר מקור נפרד של אמריקן אקספרס – אז הוא מטפל בשורות שלו. */
 export function effectiveChargeMatch(card: { provider: string; chargeMatch?: string | undefined }, allCards: Array<{ provider: string }>): string | undefined {
   if (card.chargeMatch) return card.chargeMatch;
-  if (card.provider === 'isracard' && allCards.some((c) => c.provider === 'amex')) return 'ישראכרט|isracard';
+  // כשאמקס מוגדר בנפרד, הוא מטפל ב"אמריקן"; אבל מסטרקרד עדיין עשוי להיות כרטיס ישראכרט.
+  if (card.provider === 'isracard' && allCards.some((c) => c.provider === 'amex')) return 'ישראכרט|isracard|מסטר ?קרד|master ?card';
   return DEFAULT_CHARGE_MATCH[card.provider];
 }
 

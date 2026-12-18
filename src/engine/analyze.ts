@@ -171,6 +171,7 @@ export function buildCardCharges(
 
     interface Group {
       funding: string;
+      cardRef: string;
       date: ISODate;
       sum: number;
       count: number;
@@ -189,8 +190,10 @@ export function buildCardCharges(
         date = nextDayOfMonthAfter(today, billingDay);
         estimated = true;
       }
-      const key = `${funding}|${date}`;
-      const g = groups.get(key) ?? { funding, date, sum: 0, count: 0, estimated: false };
+      // אותה כניסה לחברת אשראי יכולה להחזיר כמה כרטיסים. גם כשכולם יורדים מאותו
+      // חשבון, הבנק מחייב כל כרטיס בנפרד; אסור לחבר אותם לחשבון אחד.
+      const key = `${funding}|${t.accountRef}|${date}`;
+      const g = groups.get(key) ?? { funding, cardRef: t.accountRef, date, sum: 0, count: 0, estimated: false };
       g.sum += t.amount;
       g.count++;
       g.estimated ||= estimated;
@@ -204,6 +207,7 @@ export function buildCardCharges(
         key: cardChargeKey(src.id, g.funding, g.date, g.sum),
         sourceId: src.id,
         label: src.label,
+        cardRef: g.cardRef,
         fundingAccount: g.funding,
         date: g.date,
         amount: Math.round(g.sum * 100) / 100,
@@ -232,14 +236,18 @@ export function buildCardCharges(
         // אם יש כמה מועמדים או שאין סימן כזה, לא מנחשים ומציגים אפשרות סימון ידני.
         if (exact.length === 1) {
           used.add(exact[0]!.id);
-          out.push({ ...base, state: 'matched', bankAmount: Math.round(exact[0]!.amount * 100) / 100, matchedByAmount: true });
+          const actual = Math.round(exact[0]!.amount * 100) / 100;
+          out.push({ ...base, amount: actual, expectedAmount: base.amount, state: 'matched', bankAmount: actual, matchedByAmount: true });
         } else out.push({ ...base, state: today <= addDays(g.date, CARD_GRACE) ? 'due' : 'missing' });
         continue;
       }
-      const bankSum = cands.reduce((s, t) => s + t.amount, 0);
-      cands.forEach((t) => used.add(t.id));
-      const close = Math.abs(bankSum - g.sum) <= Math.max(10, Math.abs(g.sum) * 0.015);
-      out.push({ ...base, state: close ? 'matched' : 'mismatch', bankAmount: Math.round(bankSum * 100) / 100 });
+      // פירוט הכרטיס הוא תחזית: חיובים/החזרים/המרות שהושלמו אחרי האיסוף עשויים לשנות אותו.
+      // כשנמצאה שורת חיוב מזוהה בבנק, היא מקור האמת; בוחרים את השורה הקרובה ביותר ומעדכנים לסכום הסופי.
+      // כך גם כמה כרטיסים מאותו מנפיק, באותו חשבון, לא "תופסים" זה את חיובו של זה.
+      const bankTxn = [...cands].sort((a, b) => Math.abs(a.amount - g.sum) - Math.abs(b.amount - g.sum))[0]!;
+      used.add(bankTxn.id);
+      const actual = Math.round(bankTxn.amount * 100) / 100;
+      out.push({ ...base, amount: actual, expectedAmount: base.amount, state: 'matched', bankAmount: actual });
     }
   }
   return out;

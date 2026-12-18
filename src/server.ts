@@ -6,7 +6,7 @@ import dns from 'node:dns/promises';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { cancelRun, computeAnalysis, getProgress, isRunning, runDaily, type AppContext } from './app.ts';
-import { todayIn } from './engine/dates.ts';
+import { addDays, todayIn } from './engine/dates.ts';
 import { openDashboardWindow } from './openApp.ts';
 import { isRunDue } from './schedule.ts';
 import { registerSettingsApi } from './settingsApi.ts';
@@ -303,15 +303,32 @@ export function startServer(ctx: AppContext): { close: () => void } {
       if (isRunning() || (!c.banks.length && !c.cards.length)) return;
       const lastOk = ctx.store.lastSuccessfulRun();
       const lastAttempt = ctx.store.lastRunStartedAt();
+      const now = new Date();
+      const today = todayIn(c.timezone, now);
+      const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: c.timezone, hour: '2-digit', hourCycle: 'h23' }).format(now));
+      const nextDayCardSources = [...new Set(computeAnalysis(ctx).analysis.cardCharges
+        .filter((x) => x.state === 'upcoming' && x.date === addDays(today, 1))
+        .map((x) => x.sourceId))];
+      const preDebitKey = `pre_debit_refresh:${today}`;
       const due = isRunDue({
-        mode: c.schedule.mode, times: c.schedule.times, timeZone: c.timezone, now: new Date(),
+        mode: c.schedule.mode, times: c.schedule.times, timeZone: c.timezone, now,
         lastOkAt: lastOk ? new Date(lastOk) : null, lastAttemptAt: lastAttempt ? new Date(lastAttempt) : null,
         minIntervalHours: c.schedule.catchUpHours, retryHours: c.schedule.retryHours,
       });
-      if (!due) return;
-      if (!(await isOnline())) { ctx.log('אין חיבור לאינטרנט כרגע – אנסה שוב בעוד כמה דקות'); return; }
-      ctx.log('⏰ הגיע הזמן לבדיקה – מריץ');
-      await runDaily(ctx, 'auto');
+      if (due) {
+        if (!(await isOnline())) { ctx.log('אין חיבור לאינטרנט כרגע – אנסה שוב בעוד כמה דקות'); return; }
+        ctx.log('⏰ הגיע הזמן לבדיקה – מריץ');
+        await runDaily(ctx, 'auto');
+        if (hour >= 23 && nextDayCardSources.length) ctx.store.setKv(preDebitKey, new Date().toISOString());
+        return;
+      }
+      // שעה לפני חצות: מושכים מחדש רק את חברות האשראי שיש להן חיוב מחר.
+      // זה מצמצם פער בין תחזית הבוקר לבין הסכום הסופי, בלי להיכנס שוב לכל הבנקים.
+      if (hour < 23 || !nextDayCardSources.length || ctx.store.getKv(preDebitKey)) return;
+      if (!(await isOnline())) { ctx.log('אין חיבור לאינטרנט לרענון חיובי מחר – אנסה שוב בעוד כמה דקות'); return; }
+      ctx.store.setKv(preDebitKey, new Date().toISOString());
+      ctx.log(`🌙 מרענן לפני חיוב מחר: ${nextDayCardSources.length} כרטיסים`);
+      await runDaily(ctx, 'pre-debit', { only: nextDayCardSources });
     } catch (e) {
       ctx.log(`בדיקה מתוזמנת נכשלה: ${e instanceof Error ? e.message : e}`);
     }

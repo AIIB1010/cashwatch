@@ -87,7 +87,7 @@ test('הוצאה קבועה שלא ירדה: התראה, ובתחזית נחשב
   assert.equal(ev.amount, -300);
 });
 
-test('חיוב אשראי שירד תקין / לא ירד / סכום שונה', () => {
+test('חיוב אשראי שירד תקין / לא ירד / סכום סופי מהבנק', () => {
   const txns = [tx('1234', '2026-10-05', -2000, 'קניות', { sourceId: 'C', processedDate: '2026-11-02' })];
   const cs = [card({ billingDay: 2 })];
   const matched = analyze(base({ cardSources: cs, cardTxns: txns, bankTxns: [tx('A', '2026-11-02', -2000, 'ישראכרט בע"מ')] }));
@@ -98,9 +98,11 @@ test('חיוב אשראי שירד תקין / לא ירד / סכום שונה', 
   assert.equal(missing.cardCharges[0]!.state, 'missing');
   assert.ok(missing.findings.some((f) => f.kind === 'card-not-charged'));
 
-  const mismatch = analyze(base({ cardSources: cs, cardTxns: txns, bankTxns: [tx('A', '2026-11-02', -1800, 'ישראכרט')] }));
-  assert.equal(mismatch.cardCharges[0]!.state, 'mismatch');
-  assert.ok(mismatch.findings.some((f) => f.kind === 'card-mismatch'));
+  const settled = analyze(base({ cardSources: cs, cardTxns: txns, bankTxns: [tx('A', '2026-11-02', -1800, 'ישראכרט')] }));
+  assert.equal(settled.cardCharges[0]!.state, 'matched');
+  assert.equal(settled.cardCharges[0]!.amount, -1800, 'אחרי שהבנק חייב, הסכום הסופי מגיע ממנו');
+  assert.equal(settled.cardCharges[0]!.expectedAmount, -2000);
+  assert.equal(settled.findings.some((f) => f.kind === 'card-mismatch'), false);
 });
 
 test('שורת בנק לא מתאימה לא נחשבת חיוב אשראי (התאמה לפי תיאור)', () => {
@@ -160,6 +162,23 @@ test('הכרטיס יכול לרדת מחשבון אחר לפי כרטיס (over
   }));
   assert.equal(r.accounts[0]!.minBalance, 4900);
   assert.equal(r.accounts[1]!.minBalance, 4300);
+});
+
+test('שני כרטיסים מאותה כניסה ומאותו חשבון מותאמים לחיובים נפרדים בבנק', () => {
+  const r = analyze(base({
+    cardTxns: [
+      tx('1111', '2026-10-25', -720, 'כרטיס א', { sourceId: 'C', processedDate: '2026-11-02' }),
+      tx('2222', '2026-10-25', -37116.23, 'כרטיס ב', { sourceId: 'C', processedDate: '2026-11-02' }),
+    ],
+    bankTxns: [
+      tx('A', '2026-11-02', -720, 'דיינרס'),
+      tx('A', '2026-11-02', -37139.49, 'דיינרס'),
+    ],
+    cardSources: [card({ billingDay: 10, chargeMatch: 'דיינרס' })],
+  }));
+  assert.equal(r.cardCharges.length, 2);
+  assert.deepEqual(r.cardCharges.map((c) => c.state), ['matched', 'matched']);
+  assert.deepEqual(r.cardCharges.map((c) => c.cardRef), ['1111', '2222']);
 });
 
 test('אין יתרה -> התראה, בלי קריסה', () => {
