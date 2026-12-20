@@ -33,13 +33,14 @@ export interface ScrapeProvider {
 }
 
 /** שגיאות שאסור לנסות שוב אוטומטית – ניסיון חוזר עלול לנעול את החשבון */
-export const NO_RETRY_ERRORS = new Set(['INTERNAL', 'INVALID_PASSWORD', 'CHANGE_PASSWORD', 'ACCOUNT_BLOCKED', 'TWO_FACTOR_RETRIEVER_MISSING']);
+export const NO_RETRY_ERRORS = new Set(['INTERNAL', 'INVALID_PASSWORD', 'CHANGE_PASSWORD', 'ACCOUNT_BLOCKED', 'TWO_FACTOR_RETRIEVER_MISSING', 'HUMAN_VERIFICATION_REQUIRED']);
 
 export const ERROR_HINTS: Record<string, string> = {
   INVALID_PASSWORD: 'הבנק דחה את הכניסה. אם אתה בטוח שהפרטים נכונים (ואתה נכנס ידנית בהצלחה), ייתכן שהאתר השתנה: לחץ "צילום מסך של הכישלון" בהגדרות כדי לראות מה קרה. אחרת, פתח "עריכה" והקלד מחדש את הפרטים. (לא מנסים שוב אוטומטית כדי לא לנעול את החשבון.)',
   CHANGE_PASSWORD: 'הבנק דורש החלפת סיסמה. היכנס ידנית לאתר, החלף סיסמה ועדכן אותה בהגדרות.',
   ACCOUNT_BLOCKED: 'החשבון נחסם. יש לפנות לבנק/חברת האשראי.',
   TWO_FACTOR_RETRIEVER_MISSING: 'נדרש אימות דו-שלבי. לחץ "כניסה ראשונה" בהגדרות והתחבר בחלון שייפתח.',
+  HUMAN_VERIFICATION_REQUIRED: 'האתר ביקש CAPTCHA/אימות אנושי. CashWatch פתח את אותו פרופיל בדפדפן כדי שתשלים אותו. אי אפשר לסמן CAPTCHA אוטומטית; אחרי האימות, הפעל רענון למקור הזה.',
   TIMEOUT: 'פג הזמן. ייתכן שהאתר איטי או חוסם גישה (בדוק שהשרת רץ מכתובת IP ישראלית).',
   SESSION_CONFLICT: 'הבנק ניתק אותנו כי כבר הייתה התחברות פתוחה לחשבון (למשל כניסה ידנית שלך או ריצה קודמת שנגמרה לא מזמן). זו לא בעיית סיסמה. נסה שוב בעוד כמה דקות, ובכניסה ידנית תמיד לחץ "יציאה" באתר לפני שאתה סוגר את החלון.',
   NETWORK: 'אין גישה לאתר מהמחשב/השרת הזה. בדוק אינטרנט, ושההרצה היא מכתובת IP ישראלית (בנקים חוסמים IP מחו״ל ושרתי ענן; VPN/ענן זר ייחסם).',

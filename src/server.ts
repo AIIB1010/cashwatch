@@ -160,11 +160,12 @@ export function createApp(ctx: AppContext, hooks: { onScheduleChange?: () => voi
     fundingAccount: z.string().regex(/^[a-zA-Z0-9_-]+$/),
     date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
     amount: z.number().finite().negative(),
+    state: z.enum(['paid', 'not-paid']).optional(),
   });
   app.post('/api/card-charges/confirm', handle((req, res) => {
     const c = cardChargeConfirmation.parse(req.body);
     if (!ctx.config.cards.some((x) => x.id === c.sourceId) || !ctx.config.banks.some((x) => x.id === c.fundingAccount)) return void res.status(404).json({ error: 'חיוב או חשבון לא נמצאו' });
-    ctx.store.confirmCardCharge(c.sourceId, c.fundingAccount, c.date, c.amount, new Date().toISOString());
+    ctx.store.confirmCardCharge(c.sourceId, c.fundingAccount, c.date, c.amount, new Date().toISOString(), c.state ?? 'paid');
     res.json({ ok: true });
   }));
   app.delete('/api/card-charges/confirm', handle((req, res) => {
@@ -249,9 +250,10 @@ export function createApp(ctx: AppContext, hooks: { onScheduleChange?: () => voi
     }
   });
 
-  app.post('/api/run', (_req, res) => {
+  app.post('/api/run', (req, res) => {
     if (isRunning()) return void res.status(409).json({ error: 'ריצה כבר מתבצעת' });
-    runDaily(ctx, 'manual', { force: true, quick: true }).catch((e) => ctx.log(`ריצה ידנית נכשלה: ${e instanceof Error ? e.message : e}`));
+    const failedOnly = req.body?.failedOnly === true;
+    runDaily(ctx, failedOnly ? 'manual-failed' : 'manual', { force: true, quick: true, failedOnly }).catch((e) => ctx.log(`ריצה ידנית נכשלה: ${e instanceof Error ? e.message : e}`));
     res.status(202).json({ started: true });
   });
 

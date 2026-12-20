@@ -16,6 +16,7 @@ function setup(failing: string[] = []) {
     banks: [{ id: 'poalim', provider: 'hapoalim', label: 'פועלים' }, { id: 'leumi', provider: 'leumi', label: 'לאומי' }],
     cards: [{ id: 'isracard-1', provider: 'isracard', label: 'ישראכרט', fundingAccount: 'poalim' }, { id: 'max-1', provider: 'max', label: 'מקס', fundingAccount: 'leumi' }],
     scraping: { attempts: 2 },
+    alerts: { okDigest: 'never' },
   });
   const secrets = secretsSchema.parse({ sources: Object.fromEntries(['poalim', 'leumi', 'isracard-1', 'max-1'].map((i) => [i, { username: 'x', password: 'y' }])) });
   const store = new Store(path.join(dir, 't.db'));

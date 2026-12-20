@@ -105,7 +105,7 @@ export async function launchUpdater(installer: string, root = projectRootDir()):
   // "spawn" מאשר שתהליך PowerShell נוצר, אך לא שהוא הצליח לטעון את הסקריפט. מחכים לחותמת ממנו.
   for (let i = 0; i < 50; i++) {
     try {
-      const state = JSON.parse(fs.readFileSync(status, 'utf8')) as { state?: string; message?: string };
+      const state = JSON.parse(fs.readFileSync(status, 'utf8').replace(/^\uFEFF/, '')) as { state?: string; message?: string };
       if (state?.state === 'started') return;
       if (state?.state === 'failed') throw new Error(state.message || 'סקריפט העדכון נכשל לפני ההתקנה');
     } catch (e) {

@@ -55,6 +55,11 @@ export class Settings {
     if (!this.cfg) {
       const raw = this.store.getKv('config');
       this.cfg = configSchema.parse(raw ? JSON.parse(raw) : {});
+      // גרסאות קודמות שמרו את ברירת המחדל 180 שניות בתוך ההגדרות, ולכן שינוי ברירת המחדל לבדו לא הספיק.
+      if (this.cfg.scraping.attemptTimeoutSeconds === 180) {
+        this.cfg.scraping.attemptTimeoutSeconds = 300;
+        this.store.setKv('config', JSON.stringify(this.cfg));
+      }
     }
     return this.cfg;
   }

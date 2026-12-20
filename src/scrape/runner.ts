@@ -149,6 +149,7 @@ async function scrapeAllLocked(deps: RunnerDeps): Promise<SourceResult[]> {
         outcome = { ok: false, errorType: 'TIMEOUT', errorMessage: e instanceof Error ? e.message : String(e) };
       }
       store.logAttempt(src.id, new Date().toISOString(), outcome.ok, outcome.ok ? null : outcome.errorType, Date.now() - started);
+      if (!outcome.ok && outcome.needsUserVerification && outcome.errorType !== 'HUMAN_VERIFICATION_REQUIRED') outcome = { ...outcome, errorType: 'HUMAN_VERIFICATION_REQUIRED' };
       if (outcome.ok || NO_RETRY_ERRORS.has(outcome.errorType) || (deps.retryOnlyConflicts && outcome.errorType !== 'SESSION_CONFLICT')) break;
       log(`[${src.id}] נכשל: ${outcome.errorType} – ${outcome.errorMessage}`);
       const conflict = outcome.errorType === 'SESSION_CONFLICT';

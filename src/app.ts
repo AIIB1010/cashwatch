@@ -2,7 +2,7 @@ import { analyze, sourceFindings } from './engine/analyze.ts';
 import { addDays, fmtShort, ils, todayIn } from './engine/dates.ts';
 import { effectiveChargeMatch, type Config, type Secrets } from './config.ts';
 import type { Store } from './db.ts';
-import { buildAlertMessage, buildChannels, buildDigestMessage, dispatch, type AlertLine, type Channel } from './notify/channels.ts';
+import { buildAlertMessage, buildChannels, buildDigestMessage, dispatchWithWhatsAppDailyCap, type AlertLine, type Channel } from './notify/channels.ts';
 import { detectAndFile } from './patterns.ts';
 import { notifyAfterRun } from './webhooks.ts';
 import { scrapeAll, type SourceResult } from './scrape/runner.ts';
@@ -64,6 +64,7 @@ export function computeAnalysis(ctx: AppContext): { analysis: Analysis; findings
     bankTxns: bankTxnsAll, cardSources, cardTxns: store.getTxns('card', since),
     recurring: store.listRecurring().filter((r) => accounts.some((a) => a.id === r.accountId)),
     confirmedCardCharges: store.confirmedCardChargeKeys(),
+    notPaidCardCharges: store.cardChargeOverrideKeys('not-paid'),
   });
 
   const labels = new Map([...config.banks, ...config.cards].map((s) => [s.id, s.label]));
@@ -137,6 +138,8 @@ interface RunOpts {
   ignoreGap?: boolean;
   /** אוסף רק מקורות ספציפיים (למשל רענון לילה של כרטיסים לפני חיוב) */
   only?: string[];
+  /** סינון לכשלים של הניסיון האחרון בלבד */
+  failedOnly?: boolean;
 }
 
 async function doRun(ctx: AppContext, trigger: string, opts: RunOpts): Promise<RunSummary> {
@@ -146,9 +149,10 @@ async function doRun(ctx: AppContext, trigger: string, opts: RunOpts): Promise<R
   let summary: RunSummary = { ok: false, sources: [], findings: 0, notified: 0, channels: { sent: [], failed: [] }, resolved: [] };
   try {
     const today = todayIn(config.timezone, ctx.nowFn?.() ?? new Date());
+    const failedIds = opts.failedOnly ? store.listSourceStatus().filter((s) => s.lastError && (!s.lastSuccessAt || s.lastAttemptAt !== s.lastSuccessAt)).map((s) => s.sourceId) : undefined;
     const sources = opts.skipScrape
       ? []
-      : await scrapeAll({ config, secrets: ctx.secrets, store, provider: ctx.provider, dataDir: ctx.dataDir, today, log, fast: ctx.fast || opts.quick, force: opts.force, ignoreGap: opts.ignoreGap, only: opts.only, attempts: opts.quick ? 1 : undefined,
+      : await scrapeAll({ config, secrets: ctx.secrets, store, provider: ctx.provider, dataDir: ctx.dataDir, today, log, fast: ctx.fast || opts.quick, force: opts.force, ignoreGap: opts.ignoreGap, only: opts.failedOnly ? failedIds : opts.only, attempts: opts.quick ? 1 : undefined,
         progress: (e) => { if (progress) progress.items[e.sourceId] = { label: e.label, state: e.state, message: e.message }; }, shouldCancel: () => !!progress?.cancel });
 
     // CAPTCHA הוא מנגנון אבטחה של האתר: לא פותרים אותו אוטומטית. אם זוהה, פותחים למשתמש
@@ -186,7 +190,10 @@ async function doRun(ctx: AppContext, trigger: string, opts: RunOpts): Promise<R
         log('⚠️ אין ערוץ התראות פעיל. ההתראות מוצגות רק בדשבורד.');
         channelsResult.failed.push({ name: 'none', error: 'אין ערוץ פעיל' });
       } else {
-        channelsResult = await dispatch(ctx.channels, msg);
+        const todayKey = todayIn(config.timezone, now);
+        channelsResult = await dispatchWithWhatsAppDailyCap(ctx.channels, msg, todayKey, () => store.getKv('pingwa_last_send_day'), (day) => store.setKv('pingwa_last_send_day', day),
+          () => { try { return (JSON.parse(store.getKv('pingwa_send_history') ?? '[]') as number[]).filter((at) => at > Date.now() - 30 * 86_400_000).length; } catch { return 0; } },
+          () => { let history: number[] = []; try { history = JSON.parse(store.getKv('pingwa_send_history') ?? '[]') as number[]; } catch { /* מתחילים היסטוריה תקינה */ } store.setKv('pingwa_send_history', JSON.stringify([...history.filter((at) => at > Date.now() - 30 * 86_400_000), Date.now()])); });
       }
       const delivered = channelsResult.sent.length > 0;
       for (const { f } of toSend) if (delivered) store.upsertAlert(f, now.toISOString(), true);
@@ -237,7 +244,9 @@ async function maybeSendDigest(ctx: AppContext, sources: SourceResult[], openAle
     headline: openAlerts ? `⚠️ יש ${openAlerts} התראות פתוחות (פרטים בדשבורד)` : `✅ אין חשש למינוס ב-${analysis.horizonDays} הימים הקרובים`,
     accounts, upcoming, notes,
   };
-  const res = await dispatch(ctx.channels, buildDigestMessage(digest, ctx.config.dashboard.publicUrl));
+  const res = await dispatchWithWhatsAppDailyCap(ctx.channels, buildDigestMessage(digest, ctx.config.dashboard.publicUrl), today, () => ctx.store.getKv('pingwa_last_send_day'), (day) => ctx.store.setKv('pingwa_last_send_day', day),
+    () => { try { return (JSON.parse(ctx.store.getKv('pingwa_send_history') ?? '[]') as number[]).filter((at) => at > Date.now() - 30 * 86_400_000).length; } catch { return 0; } },
+    () => { let history: number[] = []; try { history = JSON.parse(ctx.store.getKv('pingwa_send_history') ?? '[]') as number[]; } catch { /* מתחילים היסטוריה תקינה */ } ctx.store.setKv('pingwa_send_history', JSON.stringify([...history.filter((at) => at > Date.now() - 30 * 86_400_000), Date.now()])); });
   if (res.sent.length) ctx.store.setKv('last_digest', today);
 }
 

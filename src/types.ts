@@ -145,6 +145,8 @@ export interface CardCharge {
   bankAmount?: number;
   /** המשתמש אישר ידנית שהחיוב כבר נראה בחשבון */
   manualConfirmed?: boolean;
+  /** המשתמש קבע ידנית שהחיוב עדיין לא ירד */
+  manualNotPaid?: boolean;
   /** ההתאמה האוטומטית נסמכה על סכום ותאריך, כשהניסוח בבנק לא זוהה */
   matchedByAmount?: boolean;
 }

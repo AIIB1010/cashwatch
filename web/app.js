@@ -49,6 +49,9 @@ function updateChrome() {
   $('lastRun').textContent = state.running ? 'בודק עכשיו…' : lastRun ? `עודכן ${ago(lastRun.finishedAt || lastRun.startedAt)}` : 'עוד לא הייתה ריצה';
   $('runBtn').disabled = state.running;
   $('runBtn').textContent = state.running ? 'בודק…' : 'רענן נתונים עכשיו';
+  const failedBtn = $('runFailedBtn');
+  failedBtn.disabled = state.running;
+  failedBtn.hidden = !state.sources.some((x) => x.lastError && (!x.lastSuccessAt || x.lastAttemptAt !== x.lastSuccessAt));
   const prog = state.progress;
   const active = prog ? Object.values(prog.items).find((i) => ['running', 'retry-wait', 'waiting'].includes(i.state)) : null;
   const doneItems = prog ? Object.values(prog.items).filter((i) => ['done', 'skipped', 'failed'].includes(i.state)) : [];
@@ -240,10 +243,12 @@ function renderCards() {
         h('td', {}, h('span', { class: `tag ${cls}` }, label), c.estimated ? h('span', { class: 'tag warn', title: 'כולל עסקאות שעדיין ממתינות לחיוב' }, ' הערכה') : null,
           c.state === 'mismatch' ? h('span', { class: 'muted small' }, ` בבנק: ${ils(c.bankAmount)}`) : null,
           c.matchedByAmount ? h('span', { class: 'muted small', title: 'שם החיוב בבנק היה שונה; ההתאמה נעשתה לפי סכום ותאריך' }, ' זוהה לפי סכום') : null),
-        h('td', {}, c.manualConfirmed
-          ? h('button', { class: 'btn small ghost', title: 'החזר את החיוב לבדיקה אוטומטית', onclick: async () => { await api('/api/card-charges/confirm', { method: 'DELETE', body: JSON.stringify(c) }); await load(true); } }, 'בטל סימון')
+        h('td', {}, c.manualConfirmed || c.manualNotPaid
+          ? h('button', { class: 'btn small ghost', title: 'החזר את החיוב לבדיקה אוטומטית', onclick: async () => { await api('/api/card-charges/confirm', { method: 'DELETE', body: JSON.stringify(c) }); await load(true); } }, 'בטל סימון ידני')
           : (c.state === 'due' || c.state === 'missing' || c.state === 'mismatch')
-            ? h('button', { class: 'btn small', title: 'סמן רק אם בדקת בדף הבנק שהחיוב כבר ירד', onclick: async () => { if (confirm('לסמן את החיוב ככזה שכבר ירד?')) { await api('/api/card-charges/confirm', { method: 'POST', body: JSON.stringify(c) }); await load(true); } } }, 'כבר ירד')
+            ? h('div', { class: 'row-actions' },
+              h('button', { class: 'btn small', title: 'סמן רק אם בדקת בדף הבנק שהחיוב כבר ירד', onclick: async () => { if (confirm('לסמן את החיוב ככזה שכבר ירד?')) { await api('/api/card-charges/confirm', { method: 'POST', body: JSON.stringify({ ...c, state: 'paid' }) }); await load(true); } } }, 'כבר ירד'),
+              h('button', { class: 'btn small ghost', title: 'סמן אם בדקת בדף הבנק והחיוב עדיין לא ירד', onclick: async () => { await api('/api/card-charges/confirm', { method: 'POST', body: JSON.stringify({ ...c, state: 'not-paid' }) }); await load(true); } }, 'לא ירד'))
             : null));
     })));
 }
@@ -391,6 +396,12 @@ $('delBtn').onclick = async () => {
 $('runBtn').onclick = async () => {
   $('runBtn').disabled = true;
   try { await api('/api/run', { method: 'POST', body: '{}' }); } catch (e) { alert(e.message); }
+  const poll = async () => { const st = await load(); if (st.running) setTimeout(poll, 3000); };
+  setTimeout(poll, 1500);
+};
+$('runFailedBtn').onclick = async () => {
+  const b = $('runFailedBtn'); b.disabled = true;
+  try { await api('/api/run', { method: 'POST', body: JSON.stringify({ failedOnly: true }) }); } catch (e) { alert(e.message); }
   const poll = async () => { const st = await load(); if (st.running) setTimeout(poll, 3000); };
   setTimeout(poll, 1500);
 };

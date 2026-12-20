@@ -134,6 +134,16 @@ test('אישור ידני מסיר חיוב אשראי שכבר ירד מהתח�
   assert.equal(r.findings.some((f) => f.kind === 'card-not-charged'), false);
 });
 
+test('סימון ידני של חיוב כלא ירד משאיר אותו בתחזית ומבטל התאמה אוטומטית', () => {
+  const charge = tx('1234', '2026-10-05', -2000, 'קניות', { sourceId: 'C', processedDate: '2026-11-02' });
+  const first = analyze(base({ cardSources: [card({ billingDay: 2 })], cardTxns: [charge], bankTxns: [tx('A', '2026-11-03', -2000, 'חיוב אשראי')]}));
+  const key = first.cardCharges[0]!.key;
+  const r = analyze(base({ cardSources: [card({ billingDay: 2 })], cardTxns: [charge], bankTxns: [tx('A', '2026-11-03', -2000, 'חיוב אשראי')], notPaidCardCharges: new Set([key]) }));
+  assert.equal(r.cardCharges[0]!.state, 'missing');
+  assert.equal(r.cardCharges[0]!.manualNotPaid, true);
+  assert.equal(r.accounts[0]!.timeline.at(-1)!.balance, 3000);
+});
+
 test('עסקאות ממתינות משויכות למועד החיוב הקרוב ומסומנות כהערכה', () => {
   const r = analyze(base({
     cardSources: [card({ billingDay: 10 })],

@@ -36,6 +36,8 @@ export interface AnalyzeInput {
   lookbackDays?: number;
   /** חיובי אשראי שהמשתמש אישר ידנית שכבר ירדו */
   confirmedCardCharges?: Set<string>;
+  /** חיובים שסומנו ידנית ככאלה שעדיין לא ירדו */
+  notPaidCardCharges?: Set<string>;
 }
 
 const DEFAULT_LOOKBACK = 14;
@@ -161,6 +163,7 @@ export function buildCardCharges(
   bankTxns: Txn[],
   used: Set<string>,
   confirmed: Set<string> = new Set(),
+  notPaid: Set<string> = new Set(),
 ): CardCharge[] {
   const out: CardCharge[] = [];
   for (const src of cardSources) {
@@ -220,6 +223,10 @@ export function buildCardCharges(
       }
       if (confirmed.has(base.key)) {
         out.push({ ...base, state: 'matched', manualConfirmed: true });
+        continue;
+      }
+      if (notPaid.has(base.key)) {
+        out.push({ ...base, state: today <= addDays(g.date, CARD_GRACE) ? 'due' : 'missing', manualNotPaid: true });
         continue;
       }
       // בבנקים מסוימים התאריך המוצג הוא תאריך ערך/סליקה ולא תאריך החיוב בכרטיס.
@@ -313,7 +320,7 @@ export function analyze(input: AnalyzeInput): Analysis {
   const labelOf = new Map(input.accounts.map((a) => [a.id, a.label]));
 
   // סדר חשוב: חיובי אשראי קודם (הם "תופסים" שורות בנק), ואז הוראות קבועות
-  const cardCharges = buildCardCharges(today, input.cardSources, input.cardTxns, input.bankTxns, used, input.confirmedCardCharges);
+  const cardCharges = buildCardCharges(today, input.cardSources, input.cardTxns, input.bankTxns, used, input.confirmedCardCharges, input.notPaidCardCharges);
   const occurrences = reconcileRecurring(input.recurring, input.bankTxns, today, horizonEnd, lookback, used);
 
   const tomorrow = addDays(today, 1);

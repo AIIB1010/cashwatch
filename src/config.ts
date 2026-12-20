@@ -93,9 +93,9 @@ export const configSchema = z.object({
     retryDelaySeconds: z.number().default(90),
     /** השהיה אקראית בין מקורות כדי לא להיראות כמו בוט */
     staggerSeconds: z.tuple([z.number(), z.number()]).default([8, 25]),
-    attemptTimeoutSeconds: z.number().default(180),
+    attemptTimeoutSeconds: z.number().min(60).max(900).default(300),
     staleAfterHours: z.number().default(36),
-  }).default({ fetchDaysBack: 75, historyDays: 210, futureMonths: 2, attempts: 3, retryDelaySeconds: 90, staggerSeconds: [8, 25], attemptTimeoutSeconds: 180, staleAfterHours: 36 }),
+  }).default({ fetchDaysBack: 75, historyDays: 210, futureMonths: 2, attempts: 3, retryDelaySeconds: 90, staggerSeconds: [8, 25], attemptTimeoutSeconds: 300, staleAfterHours: 36 }),
   dashboard: z.object({
     host: z.string().default('127.0.0.1'),
     port: z.number().default(8080),
@@ -138,7 +138,7 @@ export const secretsSchema = z.object({
   sources: z.record(z.string(), z.record(z.string(), z.string())).default({}),
   dashboardPassword: z.string().optional(),
   smtpPassword: z.string().optional(),
-  callmebot: z.object({ apiKey: z.string() }).optional(),
+  pingwa: z.object({ apiKey: z.string() }).optional(),
   /** סוד לחתימת HMAC של ה-Webhook */
   webhookSecret: z.string().optional(),
 });

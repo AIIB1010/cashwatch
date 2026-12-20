@@ -16,7 +16,7 @@ function secretInput(placeholder) {
   return wrap;
 }
 const plainInput = (attrs = {}) => inp({ readonly: true, onfocus: (e) => e.target.removeAttribute('readonly'), ...attrs });
-const CALLMEBOT_URL = 'https://www.callmebot.com/blog/free-api-whatsapp-messages/';
+const PINGWA_JOIN_URL = 'https://wa.me/48697317731?text=join';
 const providerName = (id) => S.providers.find((p) => p.id === id)?.name ?? id;
 
 export async function renderSettings(el) {
@@ -307,20 +307,19 @@ function notificationsSection() {
     () => ({ address: eAddr.value.trim(), password: ePass.input.value || undefined, ...(advTouched ? { host: eHost.value.trim(), port: Number(ePort.value || 587), secure: eSecure.checked, from: eFrom.value.trim(), to: eTo.value.trim() } : {}) }), 'email');
 
   // ----- וואטסאפ
-  const wTo = plainInput({ value: n.whatsapp.to, placeholder: '972501234567', name: 'cw-wa' });
-  const wKey = secretInput(n.whatsapp.hasKey ? '•••••• (השאר ריק כדי לא לשנות)' : 'מפתח API');
-  const whatsapp = channel('וואטסאפ (CallMeBot)', 'חינמי · שירות לא רשמי', n.whatsapp.enabled,
+  const wKey = secretInput(n.whatsapp.hasKey ? '•••••• (השאר ריק כדי לא לשנות)' : 'pw_… מפתח Pingwa');
+  const whatsapp = channel('וואטסאפ (Pingwa)', 'עד 30 הודעות בחודש · הודעה אחת ביום לכל היותר', n.whatsapp.enabled,
     h('div', {},
-      h('div', { style: 'margin:12px 0 4px' }, h('a', { class: 'btn primary', href: CALLMEBOT_URL, target: '_blank', rel: 'noopener noreferrer' }, 'להרשמה ולקבלת מפתח באתר CallMeBot ↗'),
-        h('span', { class: 'muted small', style: 'margin-inline-start:10px' }, 'נפתח בלשונית חדשה. אחרי שתקבל את המפתח, חזור והדבק אותו כאן.')),
-      h('div', { class: 'fields' }, field('מספר הוואטסאפ שלך (בינלאומי, בלי +)', wTo), field('מפתח API', wKey)),
-      h('details', {}, h('summary', {}, 'איך מקבלים מפתח, והאם זה בטוח לחשבון שלי?'),
+      h('div', { style: 'margin:12px 0 4px' }, h('a', { class: 'btn primary', href: PINGWA_JOIN_URL, target: '_blank', rel: 'noopener noreferrer' }, 'התחברות ל-Pingwa ב-WhatsApp ↗'),
+        h('span', { class: 'muted small', style: 'margin-inline-start:10px' }, 'שלח join, קבל מפתח שמתחיל ב-pw_ והדבק אותו כאן.')),
+      h('div', { class: 'fields' }, field('מפתח API של Pingwa', wKey)),
+      h('details', {}, h('summary', {}, 'איך מחברים את Pingwa?'),
         h('ol', { class: 'muted small' },
-          h('li', {}, 'לחץ על הכפתור למעלה (או ', h('a', { href: CALLMEBOT_URL, target: '_blank', rel: 'noopener noreferrer' }, 'כאן'), ') ופתח את ההוראות ל-WhatsApp.'),
-          h('li', {}, 'שולחים פעם אחת הודעת אישור למספר של השירות (לפי ההוראות באתר), ומקבלים בחזרה מפתח API.'),
-          h('li', {}, 'מדביקים כאן את המפתח ואת המספר שלך.')),
-        h('p', { class: 'muted small' }, 'חשוב: ההודעות נשלחות מהמספר של השירות אליך. אתה לא מחבר את חשבון הוואטסאפ שלך לשום בוט, ולכן אין סיכון שהחשבון שלך ייחסם. הסיכון היחיד הוא שהשירות עצמו (לא רשמי) ייפול או ייחסם, ולכן מומלץ להפעיל גם מייל.'))),
-    () => ({ to: wTo.value.trim(), apiKey: wKey.input.value || undefined }), 'whatsapp');
+          h('li', {}, 'פתח את Pingwa ב-WhatsApp ושלח הודעת join.'),
+          h('li', {}, 'העתק את המפתח שמתחיל ב-pw_ מהתשובה שקיבלת.'),
+          h('li', {}, 'הדבק את המפתח כאן, לחץ שמירה ואז הפעל את הערוץ.')),
+        h('p', { class: 'muted small' }, 'CashWatch חוסם שליחה אחרי הודעה אחת באותו יום ועד 30 הודעות בחודש; גם הודעת בדיקה נספרת במכסה.'))),
+    () => ({ apiKey: wKey.input.value || undefined }), 'whatsapp');
 
   return h('section', {}, h('h3', {}, 'התראות'),
     h('p', { class: 'muted small' }, 'כל הערוצים חינמיים, ואפשר להפעיל כמה ביחד. ההתראה על המסך לא דורשת שום הגדרה. אם ערוץ אחד נכשל, ההתראה עדיין תישלח בשאר.'),

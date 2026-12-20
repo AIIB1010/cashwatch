@@ -5,7 +5,7 @@ import express, { type Request, type Response } from 'express';
 import { z } from 'zod';
 import { isRunning, type AppContext } from './app.ts';
 import { PROVIDERS, providerById } from './providers.ts';
-import { buildChannel, buildAlertMessage, dispatch, type ChannelType } from './notify/channels.ts';
+import { buildChannel, buildAlertMessage, dispatchWithWhatsAppDailyCap, type ChannelType } from './notify/channels.ts';
 import { addDays, todayIn } from './engine/dates.ts';
 import { detectAndFile } from './patterns.ts';
 import { deleteLegacySecretsFile, legacySecretsPath } from './settings.ts';
@@ -70,7 +70,7 @@ const notifBody = z.object({
     host: z.string().max(120).optional(), port: z.number().int().min(1).max(65535).optional(), secure: z.boolean().optional(),
     to: z.string().max(300).optional(), from: z.string().max(120).optional(),
   }).optional(),
-  whatsapp: z.object({ enabled: z.boolean(), to: z.string().max(30), apiKey: z.string().max(100).optional() }).optional(),
+  whatsapp: z.object({ enabled: z.boolean(), apiKey: z.string().max(100).optional() }).optional(),
 });
 
 /** הגדרות SMTP מוכנות לפי דומיין – כדי שהמשתמש יצטרך להקליד רק כתובת וסיסמה */
@@ -127,7 +127,7 @@ export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks
           enabled: n.email.enabled, address: n.email.user, hasPassword: !!sec.smtpPassword, preset: presetFor(n.email.user)?.name ?? null,
           advanced: { host: n.email.host, port: n.email.port, secure: n.email.secure, from: n.email.from, to: (Array.isArray(n.email.to) ? n.email.to : [n.email.to]).join(', ') },
         },
-        whatsapp: { enabled: n.whatsapp.enabled, to: n.whatsapp.to, hasKey: !!sec.callmebot?.apiKey },
+        whatsapp: { enabled: n.whatsapp.enabled, hasKey: !!sec.pingwa?.apiKey },
       },
       api: { hasToken: hasApiToken(ctx.store), webhookUrl: c.integrations.webhookUrl, hasWebhookSecret: !!sec.webhookSecret, headless: c.dashboard.headless, port: c.dashboard.port, host: c.dashboard.host },
       security: { locked: !!settings?.locked, passphrase: !!settings?.passphraseMode, platform: process.platform },
@@ -405,12 +405,12 @@ export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks
           from: e.from?.trim() || e.address, to: e.to?.trim() ? e.to.split(/[,;\s]+/).filter(Boolean) : [e.address],
         };
       }
-      if (b.whatsapp) n.whatsapp = { enabled: b.whatsapp.enabled, to: b.whatsapp.to };
+      if (b.whatsapp) n.whatsapp = { enabled: b.whatsapp.enabled, to: '' };
       if (b.desktop) n.desktop = { enabled: b.desktop.enabled };
     });
     settings!.updateSecrets((s) => {
       if (b.email?.password) s.smtpPassword = b.email.password;
-      if (b.whatsapp?.apiKey) s.callmebot = { apiKey: b.whatsapp.apiKey };
+      if (b.whatsapp?.apiKey) s.pingwa = { apiKey: b.whatsapp.apiKey };
     });
     res.json({ ok: true });
   }));
@@ -425,7 +425,10 @@ export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks
     const msg = buildAlertMessage([sample
       ? { severity: 'critical', title: 'דוגמה: צפויה חריגה בחשבון', body: 'זו התראה לדוגמה, בלי קשר למצב החשבון האמיתי שלך. כך תיראה התראה כשחשבון צפוי לרדת מתחת לסף: "צפוי לרדת מתחת ל-₪0 בתאריך 15/12 (בעוד 6 ימים)".' }
       : { severity: 'info', title: 'הודעת בדיקה מ-CashWatch', body: 'אם קיבלת את זה – ההתראות עובדות ✅' }], ctx.config.dashboard.publicUrl);
-    const r = await dispatch([ch], msg);
+    const today = todayIn(ctx.config.timezone, new Date());
+    const r = await dispatchWithWhatsAppDailyCap([ch], msg, today, () => ctx.store.getKv('pingwa_last_send_day'), (day) => ctx.store.setKv('pingwa_last_send_day', day),
+      () => { try { return (JSON.parse(ctx.store.getKv('pingwa_send_history') ?? '[]') as number[]).filter((at) => at > Date.now() - 30 * 86_400_000).length; } catch { return 0; } },
+      () => { let history: number[] = []; try { history = JSON.parse(ctx.store.getKv('pingwa_send_history') ?? '[]') as number[]; } catch { /* מתחילים היסטוריה תקינה */ } ctx.store.setKv('pingwa_send_history', JSON.stringify([...history.filter((at) => at > Date.now() - 30 * 86_400_000), Date.now()])); });
     if (r.failed.length) return res.json({ ok: false, error: r.failed[0]!.error });
     res.json({ ok: true });
   });

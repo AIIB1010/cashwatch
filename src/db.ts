@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS source_log (id INTEGER PRIMARY KEY AUTOINCREMENT, sou
 CREATE INDEX IF NOT EXISTS ix_sl ON source_log(source_id, id);
 CREATE TABLE IF NOT EXISTS card_charge_overrides (
   source_id TEXT NOT NULL, funding_account TEXT NOT NULL, charge_date TEXT NOT NULL, amount_cents INTEGER NOT NULL,
-  confirmed_at TEXT NOT NULL,
+  confirmed_at TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'paid',
   PRIMARY KEY(source_id, funding_account, charge_date, amount_cents));
 `;
 
@@ -57,6 +57,8 @@ export class Store {
     this.db.exec(SCHEMA);
     const cols = (this.db.prepare('PRAGMA table_info(recurring)').all() as Array<{ name: string }>).map((c) => c.name);
     const tcols = (this.db.prepare('PRAGMA table_info(txns)').all() as Array<{ name: string }>).map((c) => c.name);
+    const ocols = (this.db.prepare('PRAGMA table_info(card_charge_overrides)').all() as Array<{ name: string }>).map((c) => c.name);
+    if (!ocols.includes('state')) this.db.exec("ALTER TABLE card_charge_overrides ADD COLUMN state TEXT NOT NULL DEFAULT 'paid'");
     for (const [c, def] of [['original_amount', 'REAL'], ['original_currency', 'TEXT'], ['installment_no', 'INTEGER'], ['installment_total', 'INTEGER'], ['category', 'TEXT'], ['identifier', 'TEXT'], ['txn_type', 'TEXT']] as const) {
       if (!tcols.includes(c)) this.db.exec(`ALTER TABLE txns ADD COLUMN ${c} ${def}`);
     }
@@ -146,17 +148,18 @@ export class Store {
   }
 
   // ---------- אישורי חיובי אשראי ידניים ----------
-  confirmCardCharge(sourceId: string, fundingAccount: string, date: ISODate, amount: number, atIso: string): void {
+  confirmCardCharge(sourceId: string, fundingAccount: string, date: ISODate, amount: number, atIso: string, state: 'paid' | 'not-paid' = 'paid'): void {
     const cents = Math.round(amount * 100);
-    this.db.prepare('INSERT INTO card_charge_overrides(source_id,funding_account,charge_date,amount_cents,confirmed_at) VALUES(?,?,?,?,?) ON CONFLICT(source_id,funding_account,charge_date,amount_cents) DO UPDATE SET confirmed_at=excluded.confirmed_at').run(sourceId, fundingAccount, date, cents, atIso);
+    this.db.prepare('INSERT INTO card_charge_overrides(source_id,funding_account,charge_date,amount_cents,confirmed_at,state) VALUES(?,?,?,?,?,?) ON CONFLICT(source_id,funding_account,charge_date,amount_cents) DO UPDATE SET confirmed_at=excluded.confirmed_at,state=excluded.state').run(sourceId, fundingAccount, date, cents, atIso, state);
   }
   unconfirmCardCharge(sourceId: string, fundingAccount: string, date: ISODate, amount: number): boolean {
     return this.db.prepare('DELETE FROM card_charge_overrides WHERE source_id=? AND funding_account=? AND charge_date=? AND amount_cents=?').run(sourceId, fundingAccount, date, Math.round(amount * 100)).changes > 0;
   }
-  confirmedCardChargeKeys(): Set<string> {
-    const rows = this.db.prepare('SELECT source_id, funding_account, charge_date, amount_cents FROM card_charge_overrides').all() as Array<Record<string, unknown>>;
+  cardChargeOverrideKeys(state: 'paid' | 'not-paid'): Set<string> {
+    const rows = this.db.prepare('SELECT source_id, funding_account, charge_date, amount_cents FROM card_charge_overrides WHERE state=?').all(state) as Array<Record<string, unknown>>;
     return new Set(rows.map((r) => `${r.source_id as string}|${r.funding_account as string}|${r.charge_date as string}|${r.amount_cents as number}`));
   }
+  confirmedCardChargeKeys(): Set<string> { return this.cardChargeOverrideKeys('paid'); }
 
   // ---------- הוראות קבועות ----------
   private rowToItem(r: Record<string, unknown>): RecurringItem {
@@ -285,7 +288,7 @@ export class Store {
     }));
   }
   lastRunStartedAt(): string | null {
-    const r = this.db.prepare('SELECT started_at FROM runs ORDER BY id DESC LIMIT 1').get() as { started_at: string } | undefined;
+    const r = this.db.prepare("SELECT started_at FROM runs WHERE trigger NOT IN ('pre-debit','manual-failed') ORDER BY id DESC LIMIT 1").get() as { started_at: string } | undefined;
     return r?.started_at ?? null;
   }
   /** אחרי שהמשתמש עדכן פרטי התחברות – מאפשרים לנסות שוב */
@@ -293,7 +296,7 @@ export class Store {
     this.db.prepare('UPDATE source_status SET last_error=NULL WHERE source_id=?').run(sourceId);
   }
   lastSuccessfulRun(): string | null {
-    const r = this.db.prepare('SELECT finished_at FROM runs WHERE ok=1 ORDER BY id DESC LIMIT 1').get() as { finished_at: string } | undefined;
+    const r = this.db.prepare("SELECT finished_at FROM runs WHERE ok=1 AND trigger NOT IN ('pre-debit','manual-failed') ORDER BY id DESC LIMIT 1").get() as { finished_at: string } | undefined;
     return r?.finished_at ?? null;
   }
   getKv(k: string): string | null {

@@ -52,13 +52,16 @@ export function buildChannel(type: ChannelType, config: Config, secrets: Secrets
   const wa = n.whatsapp;
   if (!wa.enabled && !force) return null;
   const to = wa.to.replace(/\D/g, '');
-  const key = secrets.callmebot?.apiKey;
-  if (!to || !key) return null;
+  const key = secrets.pingwa?.apiKey;
+  if (!key) return null;
   return {
     name: 'whatsapp',
     async send(m) {
-      const url = `https://api.callmebot.com/whatsapp.php?phone=${encodeURIComponent(to)}&text=${encodeURIComponent(m.text)}&apikey=${encodeURIComponent(key)}`;
-      await httpOk(await fetch(url, { signal: AbortSignal.timeout(30_000) }), 'CallMeBot');
+      const res = await fetch('https://pingwa.dev/v1/notify', {
+        method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: m.text.slice(0, 1024) }), signal: AbortSignal.timeout(30_000),
+      });
+      await httpOk(res, 'pingwa');
     },
   };
 }
@@ -81,6 +84,17 @@ export async function dispatch(channels: Channel[], m: Message): Promise<Dispatc
     catch (e) { failed.push({ name: c.name, error: e instanceof Error ? e.message : String(e) }); }
   }));
   return { sent, failed };
+}
+
+/** תקרת הודעה אחת ליום ב-pingwa, משותפת להתראות ולהודעות בדיקה. שומרים לפני שליחה כדי שגם כשל רשת לא יגרום לכפילות. */
+export async function dispatchWithWhatsAppDailyCap(channels: Channel[], m: Message, day: string, lastSent: () => string | null, reserve: (day: string) => void, monthCount: () => number, reserveMonth: () => void): Promise<DispatchResult> {
+  const wa = channels.filter((c) => c.name === 'whatsapp');
+  const others = channels.filter((c) => c.name !== 'whatsapp');
+  let waAllowed = false;
+  if (wa.length && lastSent() !== day && monthCount() < 30) { reserve(day); reserveMonth(); waAllowed = true; }
+  const result = await dispatch([...others, ...(waAllowed ? wa : [])], m);
+  if (wa.length && !waAllowed) result.failed.push({ name: 'whatsapp', error: lastSent() === day ? 'הגעת למכסה של הודעת pingwa אחת היום' : 'הגעת לתקרת CashWatch של 30 הודעות WhatsApp החודש' });
+  return result;
 }
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');

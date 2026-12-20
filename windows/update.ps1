@@ -6,7 +6,7 @@ $log = Join-Path $Root 'data\update.log'
 function Log($m) { try { Add-Content -Path $log -Value ("{0} {1}" -f (Get-Date -Format 's'), $m) -Encoding UTF8 } catch { } }
 function Status($state, $message = '') {
   if (-not $StatusFile) { return }
-  try { @{ state = $state; message = $message; at = (Get-Date).ToString('o') } | ConvertTo-Json -Compress | Set-Content -LiteralPath $StatusFile -Encoding UTF8 } catch { }
+  try { $json = @{ state = $state; message = $message; at = (Get-Date).ToString('o') } | ConvertTo-Json -Compress; [System.IO.File]::WriteAllText($StatusFile, $json, (New-Object System.Text.UTF8Encoding($false))) } catch { }
 }
 Log "update start: $Installer"
 Status 'started'
