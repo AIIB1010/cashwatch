@@ -22,7 +22,8 @@ try {
     )
   } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
   Start-Sleep -Seconds 2
-  $p = Start-Process -FilePath $Installer -ArgumentList '/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+  $installerLog = Join-Path $Root 'data\update-installer.log'
+  $p = Start-Process -FilePath $Installer -ArgumentList @('/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/LOG="' + $installerLog + '"')) -Wait -PassThru
   Log "installer exit code: $($p.ExitCode)"
   if ($p.ExitCode -ne 0) { throw "Installer exit code: $($p.ExitCode)" }
   Status 'installed'

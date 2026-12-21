@@ -4,7 +4,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { canAutoInstall, checkForUpdate, compareVersions, downloadInstaller } from '../src/update.ts';
+import { canAutoInstall, checkForUpdate, compareVersions, downloadInstaller, updateForVersion } from '../src/update.ts';
+
+test('מטמון עדכון נבדק מחדש מול הגרסה שרצה כדי לא להציג עדכון שכבר הותקן', () => {
+  const cached = { current: '1.4.7', latest: '1.4.8', available: true, checkedAt: '2026-12-20T12:00:00Z' };
+  assert.equal(updateForVersion(cached, '1.4.8')?.available, false);
+  assert.equal(updateForVersion(cached, '1.4.7')?.available, true);
+});
 
 const rel = (over: object = {}) => ({
   tag_name: 'v1.4.0', html_url: 'https://github.com/o/r/releases/tag/v1.4.0', body: 'notes', draft: false, prerelease: false,

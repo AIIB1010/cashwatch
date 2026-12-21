@@ -13,7 +13,7 @@ import { registerSettingsApi } from './settingsApi.ts';
 import { withHint } from './scrape/types.ts';
 import { getLogo, removeLogo, saveCustomLogo } from './logos.ts';
 import { apiV1Router } from './apiV1.ts';
-import { cacheUpdate, canAutoInstall, checkForUpdate, downloadInstaller, launchUpdater, projectRootDir, readCachedUpdate, REPO_RE, type UpdateInfo } from './update.ts';
+import { cacheUpdate, canAutoInstall, checkForUpdate, downloadInstaller, launchUpdater, projectRootDir, readCachedUpdate, REPO_RE, updateForVersion, type UpdateInfo } from './update.ts';
 import { cleanupIssuerItems, detectAndFile, explainDetection } from './patterns.ts';
 
 export { APP_VERSION } from './version.ts';
@@ -197,10 +197,22 @@ export function createApp(ctx: AppContext, hooks: { onScheduleChange?: () => voi
   });
 
   // ---------- עדכון גרסה מ-GitHub ----------
-  let applyState: { state: 'idle' | 'downloading' | 'installing' | 'error'; message?: string } = { state: 'idle' };
+  let applyState: { state: 'idle' | 'downloading' | 'installing' | 'installed' | 'error'; message?: string } = { state: 'idle' };
+  const launchStatusPath = path.join(projectRootDir(), 'data', 'update-launch.json');
+  const writeLaunchStatus = (state: string, message = '') => {
+    try { fs.mkdirSync(path.dirname(launchStatusPath), { recursive: true }); fs.writeFileSync(launchStatusPath, JSON.stringify({ state, message, at: new Date().toISOString() }), 'utf8'); } catch { /* דיווח ב-applyState נשאר זמין כל עוד השרת פעיל */ }
+  };
   const updateView = () => ({
     current: APP_VERSION, autoCheck: ctx.config.update.autoCheck, repo: ctx.config.update.repo, canAutoInstall: canAutoInstall(),
-    info: readCachedUpdate(ctx.store), apply: applyState,
+    info: updateForVersion(readCachedUpdate(ctx.store), APP_VERSION), apply: (() => {
+      if (applyState.state === 'error' || applyState.state === 'downloading' || applyState.state === 'installing') return applyState;
+      try {
+        const status = JSON.parse(fs.readFileSync(launchStatusPath, 'utf8').replace(/^\uFEFF/, '')) as { state?: string; message?: string };
+        if (status.state === 'installed') return { state: 'installed' as const, message: `העדכון הושלם. הגרסה הפעילה היא ${APP_VERSION}.` };
+        if (status.state === 'failed') return { state: 'error' as const, message: status.message || 'המתקין נכשל; פרטים נשמרו ב-data/update.log וב-data/update-installer.log.' };
+      } catch { /* קובץ המצב עדיין לא נוצר */ }
+      return applyState;
+    })(),
   });
   const doCheck = async (): Promise<UpdateInfo> => { const info = await checkForUpdate(ctx.config.update.repo, APP_VERSION); cacheUpdate(ctx.store, info); return info; };
   app.get('/api/update', (_req, res) => { res.json(updateView()); });
@@ -217,6 +229,7 @@ export function createApp(ctx: AppContext, hooks: { onScheduleChange?: () => voi
     if (isRunning()) return void res.status(409).json({ error: 'מתבצע איסוף נתונים כרגע. נסה שוב בעוד כמה דקות.' });
     const info = await doCheck();
     if (!info.available) return void res.status(400).json({ error: info.error ?? 'אין גרסה חדשה' });
+    try { fs.rmSync(launchStatusPath, { force: true }); } catch { /* ניסיון חדש ידרוס את מצב הקודם */ }
     applyState = { state: 'downloading', message: `מוריד את ${info.latest}…` };
     res.status(202).json(updateView());
     void (async () => {
@@ -228,6 +241,7 @@ export function createApp(ctx: AppContext, hooks: { onScheduleChange?: () => voi
         setTimeout(() => process.exit(0), 1500);
       } catch (e) {
         applyState = { state: 'error', message: e instanceof Error ? e.message : String(e) };
+        writeLaunchStatus('failed', applyState.message);
         ctx.log(`❌ העדכון נכשל: ${applyState.message}`);
       }
     })();

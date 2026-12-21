@@ -33,6 +33,12 @@ export function compareVersions(a: string, b: string): number {
   return 0;
 }
 
+/** מטמון בדיקה עשוי להישאר אחרי שהמתקין החליף גרסה; תמיד מחשבים זמינות מחדש מול הגרסה שרצה עכשיו. */
+export function updateForVersion(info: UpdateInfo | null, current: string): UpdateInfo | null {
+  if (!info) return null;
+  return { ...info, current, available: !!info.latest && compareVersions(info.latest, current) > 0 };
+}
+
 type FetchFn = (url: string, init?: { signal?: AbortSignal; headers?: Record<string, string> }) => Promise<{ ok: boolean; status: number; json(): Promise<unknown>; text(): Promise<string>; arrayBuffer(): Promise<ArrayBuffer> }>;
 const ALLOWED_HOSTS = /^https:\/\/(github\.com|objects\.githubusercontent\.com|release-assets\.githubusercontent\.com)\//;
 

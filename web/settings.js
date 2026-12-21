@@ -343,6 +343,7 @@ function updatesSection() {
         const v = await api('/api/update');
         if (v.apply.state === 'error') return say(false, v.apply.message || 'העדכון נכשל');
         say(true, v.apply.message || 'מתעדכן…');
+        if (v.apply.state === 'installed') return;
         setTimeout(poll, 2500);
       } catch { say(true, 'התוכנה מתעדכנת ותיפתח מחדש בעוד רגע…'); setTimeout(() => location.reload(), 25000); }
     };
