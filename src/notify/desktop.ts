@@ -47,7 +47,7 @@ export function explainToastSetting(out: string): string | null {
   const m = /SETTING=(\w+)/.exec(out);
   if (!m || m[1] === 'Enabled') return null;
   const why: Record<string, string> = {
-    DisabledForUser: 'ההתראות כבויות עבור המשתמש. פתח הגדרות Windows ← מערכת ← התראות, והפעל את "קבל התראות מאפליקציות ושולחים אחרים"',
+    DisabledForUser: 'ההתראות כבויות עבור המשתמש. פתח הגדרות Windows ←  מערכת ← התראות, והפעל את "קבל התראות מאפליקציות ושולחים אחרים"',
     DisabledForApplication: 'ההתראות של CashWatch כבויות. פתח הגדרות Windows ← מערכת ← התראות, מצא את CashWatch והפעל',
     DisabledByGroupPolicy: 'מדיניות הארגון/המחשב חוסמת התראות',
     DisabledByManifest: 'ההתראות חסומות עבור האפליקציה',
