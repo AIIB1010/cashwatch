@@ -46,6 +46,7 @@ export class RealScrapeProvider implements ScrapeProvider {
       timeout: req.timeoutMs,
       defaultTimeout: req.timeoutMs,
       navigationRetryCount: 1,
+      optInFeatures: req.provider === 'mizrahi' ? ['mizrahi:compositeTransactionIdentifier'] : undefined,
       storeFailureScreenShotPath: path.join(req.failureScreenshotDir, `${req.sourceId}-${Date.now()}.png`),
     } as never);
 

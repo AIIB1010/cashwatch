@@ -78,6 +78,7 @@ try {
 
     $p = Start-Process `
         -FilePath $Installer `
+        -WindowStyle Hidden `
         -ArgumentList @(
             '/VERYSILENT',
             '/SUPPRESSMSGBOXES',

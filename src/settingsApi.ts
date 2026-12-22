@@ -223,6 +223,11 @@ export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks
   app.get('/api/failures/:id', (req, res) => {
     const id = String(req.params.id);
     if (!/^[a-zA-Z0-9_-]+$/.test(id)) return fail(res, 400, 'מזהה לא תקין');
+    const status = ctx.store.listSourceStatus().find((x) => x.sourceId === id);
+    const failedAt = status?.lastAttemptAt ? Date.parse(status.lastAttemptAt) : NaN;
+    if (!status?.lastError || !Number.isFinite(failedAt) || (status.lastSuccessAt && status.lastSuccessAt >= status.lastAttemptAt!)) {
+      return fail(res, 404, 'אין ניסיון כושל עדכני עם צילום מסך');
+    }
     const dir = path.resolve(ctx.dataDir, 'failures');
     let newest: { file: string; t: number } | null = null;
     try {
@@ -232,7 +237,7 @@ export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks
         if (!newest || t > newest.t) newest = { file: f, t };
       }
     } catch { /* אין תיקייה */ }
-    if (!newest) return fail(res, 404, 'אין צילום מסך שמור לכישלון האחרון');
+    if (!newest || newest.t < failedAt - 2000) return fail(res, 404, 'אין צילום מסך מהניסיון הכושל האחרון');
     res.sendFile(path.join(dir, newest.file));
   });
 

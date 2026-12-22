@@ -142,6 +142,9 @@ test('צילום מסך של כישלון: מוגש לפי מקור (האחרו�
   fs.writeFileSync(path.join(dir, 'failures', 'mizrahi-1-100.png'), Buffer.from('OLD'));
   const newer = path.join(dir, 'failures', 'mizrahi-1-200.png');
   fs.writeFileSync(newer, Buffer.from('NEWER'));
+  const failedAt = new Date();
+  store.markAttempt('mizrahi-1', failedAt.toISOString());
+  store.markFailure('mizrahi-1', failedAt.toISOString(), 'NETWORK: test', 1);
   fs.utimesSync(newer, new Date(Date.now() + 5000), new Date(Date.now() + 5000));
   const ctx = createContext({ settings, store, provider: new MockScrapeProvider('2026-01-01'), dataDir: dir, log: () => {} });
   const server = createApp(ctx).listen(0, '127.0.0.1');
@@ -151,7 +154,23 @@ test('צילום מסך של כישלון: מוגש לפי מקור (האחרו�
   assert.equal(ok.status, 200);
   assert.equal(await ok.text(), 'NEWER');
   assert.equal((await fetch(`${base}/api/failures/none-1`)).status, 404);
+  store.markAttempt('mizrahi-1', new Date(Date.now() + 10_000).toISOString());
+  store.markFailure('mizrahi-1', new Date(Date.now() + 10_000).toISOString(), 'NETWORK: newest attempt', 1);
+  assert.equal((await fetch(`${base}/api/failures/mizrahi-1`)).status, 404, 'צילום ישן לא מוצג עבור ניסיון חדש');
   assert.equal((await fetch(`${base}/api/failures/..%2F..%2Fetc`)).status, 400);
+  server.close(); store.close();
+});
+
+test('מצב הדשבורד לא מציג מטמון עדכון שכבר הגיע לגרסה הפעילה', async () => {
+  const dir = tmp();
+  const { settings, store } = openSettings({ dataDir: dir, configPath: path.join(dir, 'none.yaml') });
+  store.setKv('update_cache', JSON.stringify({ current: '1.5.5', latest: '1.5.6', available: true, checkedAt: new Date().toISOString() }));
+  const ctx = createContext({ settings, store, provider: new MockScrapeProvider('2026-01-01'), dataDir: dir, log: () => {} });
+  const server = createApp(ctx).listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const state = await (await fetch(`${base}/api/state`)).json() as { update: unknown };
+  assert.equal(state.update, null);
   server.close(); store.close();
 });
 

@@ -98,7 +98,7 @@ export function createApp(ctx: AppContext, hooks: { onScheduleChange?: () => voi
     res.json({
       version: APP_VERSION,
       locked: !!ctx.settings?.locked,
-      update: (() => { const u = readCachedUpdate(ctx.store); return u?.available ? { latest: u.latest, releaseUrl: u.releaseUrl ?? null } : null; })(),
+      update: (() => { const u = updateForVersion(readCachedUpdate(ctx.store), APP_VERSION); return u?.available ? { latest: u.latest, releaseUrl: u.releaseUrl ?? null } : null; })(),
       detection: explainDetection(ctx),
       now: (ctx.nowFn?.() ?? new Date()).toISOString(),
       today: analysis.today,
@@ -250,7 +250,7 @@ export function createApp(ctx: AppContext, hooks: { onScheduleChange?: () => voi
         writeLaunchStatus('failed', applyState.message);
 
         ctx.log(`❌ העדכון נכשל: ${applyState.message}`);
-        ctx.log('לצורך אבחון: בדוק data/update-node.log ו-data/update-powershell.log');
+        ctx.log('לצורך אבחון: בדוק data/update-node.log, data/update.log ו-data/update-installer.log');
       }
     })();
   }));
