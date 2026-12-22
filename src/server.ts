@@ -239,10 +239,18 @@ export function createApp(ctx: AppContext, hooks: { onScheduleChange?: () => voi
         ctx.log(`⬆️ מעדכן ל-${info.latest}`);
         await launchUpdater(file, projectRootDir());
         setTimeout(() => process.exit(0), 1500);
-      } catch (e) {
-        applyState = { state: 'error', message: e instanceof Error ? e.message : String(e) };
+            } catch (e) {
+        applyState = {
+          state: 'error',
+          message: e instanceof Error ? e.message : String(e),
+        };
+
+        // זהו סטטוס התצוגה של CashWatch בלבד.
+        // סטטוס PowerShell נשמר בנפרד ב-update-ps-status.json.
         writeLaunchStatus('failed', applyState.message);
+
         ctx.log(`❌ העדכון נכשל: ${applyState.message}`);
+        ctx.log('לצורך אבחון: בדוק data/update-node.log ו-data/update-powershell.log');
       }
     })();
   }));
