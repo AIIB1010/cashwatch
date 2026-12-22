@@ -94,35 +94,129 @@ export function canAutoInstall(root = projectRootDir(), platform: NodeJS.Platfor
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** מפעיל את סקריפט העדכון ומחכה לאישור שהוא באמת התחיל, לפני שסוגרים את התוכנה. */
+/** מפעיל את סקריפט העדכון, מתעד את הפעלתו ומחכה לאישור מ-PowerShell. */
 export async function launchUpdater(installer: string, root = projectRootDir()): Promise<void> {
   const script = path.join(root, 'windows', 'update.ps1');
-  if (!fs.existsSync(script)) throw new Error('סקריפט העדכון חסר בהתקנה');
-  if (!fs.existsSync(installer)) throw new Error('קובץ המתקין שהורד לא נמצא');
-  const status = path.join(root, 'data', 'update-launch.json');
-  try { fs.rmSync(status, { force: true }); } catch { /* ייתכן שהקובץ נעול – הסקריפט עדיין יכתוב יומן */ }
-  // נתיב מלא מונע כשל שקט אם PATH של תהליך ה-Node אינו כולל את PowerShell.
-  const powerShell = process.env.SystemRoot ? path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : 'powershell.exe';
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn(powerShell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script, '-Installer', installer, '-Root', root, '-StatusFile', status], { detached: true, stdio: 'ignore', windowsHide: true });
-    child.once('error', (e) => reject(new Error(`לא ניתן להפעיל את עדכון Windows: ${e.message}`)));
-    child.once('spawn', () => { child.unref(); resolve(); });
-  });
-  // "spawn" מאשר שתהליך PowerShell נוצר, אך לא שהוא הצליח לטעון את הסקריפט. מחכים לחותמת ממנו.
-  for (let i = 0; i < 50; i++) {
+  const dataDir = path.join(root, 'data');
+  const psStatus = path.join(dataDir, 'update-ps-status.json');
+  const nodeLog = path.join(dataDir, 'update-node.log');
+  const psLog = path.join(dataDir, 'update-powershell.log');
+
+  if (!fs.existsSync(script)) throw new Error(`סקריפט העדכון חסר: ${script}`);
+  if (!fs.existsSync(installer)) throw new Error(`קובץ המתקין שהורד לא נמצא: ${installer}`);
+
+  fs.mkdirSync(dataDir, { recursive: true });
+
+  const log = (message: string) => {
     try {
-      const state = JSON.parse(fs.readFileSync(status, 'utf8').replace(/^\uFEFF/, '')) as { state?: string; message?: string };
-      if (state?.state === 'started') return;
-      if (state?.state === 'failed') throw new Error(state.message || 'סקריפט העדכון נכשל לפני ההתקנה');
-    } catch (e) {
-      if (e instanceof SyntaxError) { /* כתיבה תוך כדי – נחכה לסבב הבא */ }
-      else if (e instanceof Error && !/ENOENT/.test(e.message)) throw e;
+      fs.appendFileSync(nodeLog, `${new Date().toISOString()} ${message}\r\n`, 'utf8');
+    } catch {
+      // הלוג הוא כלי אבחון; כשל בכתיבתו לא יעצור את העדכון.
     }
+  };
+
+  try {
+    fs.rmSync(psStatus, { force: true });
+  } catch (e) {
+    throw new Error(`לא ניתן לנקות את קובץ מצב העדכון: ${e instanceof Error ? e.message : String(e)}`);
+  }
+
+  const powerShell = process.env.SystemRoot
+    ? path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    : 'powershell.exe';
+
+  const args = [
+    '-NoLogo',
+    '-NoProfile',
+    '-NonInteractive',
+    '-ExecutionPolicy', 'Bypass',
+    '-WindowStyle', 'Hidden',
+    '-File', script,
+    '-Installer', installer,
+    '-Root', root,
+    '-StatusFile', psStatus,
+  ];
+
+  log(`Preparing updater. PowerShell=${powerShell}`);
+  log(`Script=${script}`);
+  log(`Installer=${installer}`);
+  log(`Root=${root}`);
+  log(`PS status=${psStatus}`);
+  log(`PowerShell log=${psLog}`);
+
+  let logFd: number;
+  try {
+    logFd = fs.openSync(psLog, 'a');
+  } catch (e) {
+    throw new Error(`לא ניתן ליצור לוג ל-PowerShell: ${e instanceof Error ? e.message : String(e)}`);
+  }
+
+  let childExit: { code: number | null; signal: NodeJS.Signals | null } | null = null;
+
+  const child = await new Promise<import('node:child_process').ChildProcess>((resolve, reject) => {
+    const proc = spawn(powerShell, args, {
+      detached: true,
+      stdio: ['ignore', logFd, logFd],
+      windowsHide: true,
+    });
+
+    proc.once('error', (e) => {
+      try { fs.closeSync(logFd); } catch { /* already closed */ }
+      log(`PowerShell spawn error: ${e.message}`);
+      reject(new Error(`לא ניתן להפעיל את PowerShell: ${e.message}. פרטים: ${psLog}`));
+    });
+
+    proc.once('spawn', () => {
+      try { fs.closeSync(logFd); } catch { /* already closed */ }
+      log(`PowerShell process spawned. PID=${proc.pid ?? 'unknown'}`);
+      proc.unref();
+      resolve(proc);
+    });
+
+    proc.once('exit', (code, signal) => {
+      childExit = { code, signal };
+      log(`PowerShell process exited. Code=${code}; Signal=${signal}`);
+    });
+  });
+
+  // ממתינים עד 15 שניות לאישור מפורש מהסקריפט.
+  for (let i = 0; i < 150; i++) {
+    try {
+      const raw = fs.readFileSync(psStatus, 'utf8').replace(/^\uFEFF/, '');
+      const state = JSON.parse(raw) as { state?: string; message?: string };
+
+      if (state.state === 'started') {
+        log('PowerShell confirmed: started');
+        return;
+      }
+
+      if (state.state === 'failed') {
+        const message = state.message || 'PowerShell דיווח על כישלון ללא פירוט';
+        log(`PowerShell reported failure: ${message}`);
+        throw new Error(`${message}. פרטים: ${psLog}`);
+      }
+
+      if (state.state === 'installed') {
+        log('PowerShell reported installed');
+        return;
+      }
+    } catch (e) {
+      if (e instanceof SyntaxError) {
+        // ייתכן שהקובץ עדיין נכתב; ננסה שוב.
+      } else if (e instanceof Error && !/ENOENT/.test(e.message)) {
+        throw e;
+      }
+    }
+
+    if (childExit) {
+      const detail = `PowerShell נסגר לפני אישור התחלה. ExitCode=${childExit.code}; Signal=${childExit.signal}`;
+      log(detail);
+      throw new Error(`${detail}. בדוק את ${psLog}`);
+    }
+
     await sleep(100);
   }
-  throw new Error('סקריפט העדכון לא התחיל. נסה שוב או הורד את המתקין מדף ה-Release.');
-}
 
-const KV_CHECK = 'update_info';
-export const readCachedUpdate = (store: Store): UpdateInfo | null => { try { const r = store.getKv(KV_CHECK); return r ? (JSON.parse(r) as UpdateInfo) : null; } catch { return null; } };
-export const cacheUpdate = (store: Store, info: UpdateInfo): void => store.setKv(KV_CHECK, JSON.stringify(info));
+  log('Timeout: PowerShell did not write a started status within 15 seconds.');
+  throw new Error(`PowerShell הופעל אך לא אישר שהסקריפט התחיל בתוך 15 שניות. בדוק את ${psLog} ואת ${nodeLog}`);
+}
