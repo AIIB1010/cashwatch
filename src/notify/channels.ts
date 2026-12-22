@@ -86,14 +86,27 @@ export async function dispatch(channels: Channel[], m: Message): Promise<Dispatc
   return { sent, failed };
 }
 
-/** תקרת הודעה אחת ליום ב-pingwa, משותפת להתראות ולהודעות בדיקה. שומרים לפני שליחה כדי שגם כשל רשת לא יגרום לכפילות. */
+const pendingWhatsAppDays = new Set<string>();
+let pendingWhatsAppMonthly = 0;
+
+/** תקרת הודעה אחת ליום ב-pingwa, משותפת להתראות ולהודעות בדיקה. מכסה נרשמת אחרי ש-Pingwa אישר את השליחה. */
 export async function dispatchWithWhatsAppDailyCap(channels: Channel[], m: Message, day: string, lastSent: () => string | null, reserve: (day: string) => void, monthCount: () => number, reserveMonth: () => void): Promise<DispatchResult> {
   const wa = channels.filter((c) => c.name === 'whatsapp');
   const others = channels.filter((c) => c.name !== 'whatsapp');
   let waAllowed = false;
-  if (wa.length && lastSent() !== day && monthCount() < 30) { reserve(day); reserveMonth(); waAllowed = true; }
+  if (wa.length && lastSent() !== day && !pendingWhatsAppDays.has(day) && monthCount() + pendingWhatsAppMonthly < 30) {
+    pendingWhatsAppDays.add(day);
+    pendingWhatsAppMonthly++;
+    waAllowed = true;
+  }
   const result = await dispatch([...others, ...(waAllowed ? wa : [])], m);
-  if (wa.length && !waAllowed) result.failed.push({ name: 'whatsapp', error: lastSent() === day ? 'הגעת למכסה של הודעת pingwa אחת היום' : 'הגעת לתקרת CashWatch של 30 הודעות WhatsApp החודש' });
+  if (waAllowed) {
+    pendingWhatsAppDays.delete(day);
+    pendingWhatsAppMonthly--;
+    if (result.sent.includes('whatsapp')) { reserve(day); reserveMonth(); }
+  } else if (wa.length) {
+    result.failed.push({ name: 'whatsapp', error: lastSent() === day || pendingWhatsAppDays.has(day) ? 'הגעת למכסה של הודעת pingwa אחת היום' : 'הגעת לתקרת CashWatch של 30 הודעות WhatsApp החודש' });
+  }
   return result;
 }
 

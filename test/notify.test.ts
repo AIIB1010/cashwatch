@@ -18,3 +18,20 @@ test('Pingwa: הודעה אחת ביום ועד 30 הודעות בכל חלון 
   assert.equal((await dispatchToday('2026-12-21')).sent.length, 0);
   assert.equal(sent, 1);
 });
+
+test('Pingwa: כשל שליחה לא צורך את מכסת היום או החודש', async () => {
+  let day: string | null = null;
+  let history: number[] = [];
+  let fail = true;
+  const channel: Channel = { name: 'whatsapp', async send() { if (fail) throw new Error('temporary failure'); } };
+  const send = () => dispatchWithWhatsAppDailyCap([channel], { subject: 'בדיקה', text: 'בדיקה', html: '' }, '2026-12-20',
+    () => day, (next) => { day = next; }, () => history.length, () => { history.push(Date.now()); });
+
+  assert.equal((await send()).failed.length, 1);
+  assert.equal(day, null);
+  assert.equal(history.length, 0);
+  fail = false;
+  assert.deepEqual((await send()).sent, ['whatsapp']);
+  assert.equal(day, '2026-12-20');
+  assert.equal(history.length, 1);
+});

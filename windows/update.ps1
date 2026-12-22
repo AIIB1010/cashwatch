@@ -71,6 +71,16 @@ try {
         Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
     }
 
+    # The dashboard is a separate Edge app window and survives when its Node server stops.
+    # Its profile is unique to this CashWatch installation, so close only that window tree.
+    $appProfile = Join-Path $Root 'data\app-window'
+    Get-CimInstance Win32_Process | Where-Object {
+        $_.Name -match '^(msedge|chrome)\.exe$' -and $_.CommandLine -and $_.CommandLine -like "*$appProfile*"
+    } | ForEach-Object {
+        Log "Closing old CashWatch browser window: $($_.Name), PID=$($_.ProcessId)"
+        & taskkill.exe /PID $_.ProcessId /T /F 2>$null | Out-Null
+    }
+
     Start-Sleep -Seconds 2
 
     $installerLog = Join-Path $dataDir 'update-installer.log'

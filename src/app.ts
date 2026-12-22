@@ -2,7 +2,7 @@ import { analyze, sourceFindings } from './engine/analyze.ts';
 import { addDays, fmtShort, ils, todayIn } from './engine/dates.ts';
 import { effectiveChargeMatch, type Config, type Secrets } from './config.ts';
 import type { Store } from './db.ts';
-import { buildAlertMessage, buildChannels, buildDigestMessage, dispatchWithWhatsAppDailyCap, type AlertLine, type Channel } from './notify/channels.ts';
+import { buildAlertMessage, buildChannels, buildDigestMessage, dispatchWithWhatsAppDailyCap, type AlertLine, type Channel, type Message } from './notify/channels.ts';
 import { detectAndFile } from './patterns.ts';
 import { notifyAfterRun } from './webhooks.ts';
 import { scrapeAll, type SourceResult } from './scrape/runner.ts';
@@ -129,6 +129,34 @@ export function runDaily(ctx: AppContext, trigger: string, opts: RunOpts = {}): 
 }
 export const isRunning = (): boolean => running !== null;
 
+const PENDING_WHATSAPP_KEY = 'pingwa_pending_message';
+
+function dispatchWithQuota(ctx: AppContext, channels: Channel[], msg: Message, day: string) {
+  const { store } = ctx;
+  return dispatchWithWhatsAppDailyCap(channels, msg, day,
+    () => store.getKv('pingwa_last_send_day'),
+    (sentDay) => store.setKv('pingwa_last_send_day', sentDay),
+    () => { try { return (JSON.parse(store.getKv('pingwa_send_history') ?? '[]') as number[]).filter((at) => at > Date.now() - 30 * 86_400_000).length; } catch { return 0; } },
+    () => { let history: number[] = []; try { history = JSON.parse(store.getKv('pingwa_send_history') ?? '[]') as number[]; } catch { /* מתחילים היסטוריה תקינה */ } store.setKv('pingwa_send_history', JSON.stringify([...history.filter((at) => at > Date.now() - 30 * 86_400_000), Date.now()])); });
+}
+
+async function retryPendingWhatsApp(ctx: AppContext, day: string): Promise<void> {
+  const raw = ctx.store.getKv(PENDING_WHATSAPP_KEY);
+  if (!raw) return;
+  const channel = ctx.channels.find((c) => c.name === 'whatsapp');
+  if (!channel) return;
+  try {
+    const saved = JSON.parse(raw) as { subject?: string; text?: string };
+    if (!saved.text) { ctx.store.setKv(PENDING_WHATSAPP_KEY, ''); return; }
+    const msg: Message = { subject: saved.subject || 'CashWatch', text: saved.text, html: '' };
+    const result = await dispatchWithQuota(ctx, [channel], msg, day);
+    if (result.sent.includes('whatsapp')) ctx.store.setKv(PENDING_WHATSAPP_KEY, '');
+    else for (const failure of result.failed) ctx.log(`❌ שליחה חוזרת בוואטסאפ נכשלה: ${failure.error}`);
+  } catch (e) {
+    ctx.log(`❌ הודעת וואטסאפ שמורה לא נקראה: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
 interface RunOpts {
   skipScrape?: boolean;
   /** עוקף את חסימת "סיסמה שגויה" (לחיצה ידנית של המשתמש) */
@@ -149,6 +177,7 @@ async function doRun(ctx: AppContext, trigger: string, opts: RunOpts): Promise<R
   let summary: RunSummary = { ok: false, sources: [], findings: 0, notified: 0, channels: { sent: [], failed: [] }, resolved: [] };
   try {
     const today = todayIn(config.timezone, ctx.nowFn?.() ?? new Date());
+    await retryPendingWhatsApp(ctx, today);
     const failedIds = opts.failedOnly ? store.listSourceStatus().filter((s) => s.lastError && (!s.lastSuccessAt || s.lastAttemptAt !== s.lastSuccessAt)).map((s) => s.sourceId) : undefined;
     const sources = opts.skipScrape
       ? []
@@ -191,9 +220,10 @@ async function doRun(ctx: AppContext, trigger: string, opts: RunOpts): Promise<R
         channelsResult.failed.push({ name: 'none', error: 'אין ערוץ פעיל' });
       } else {
         const todayKey = todayIn(config.timezone, now);
-        channelsResult = await dispatchWithWhatsAppDailyCap(ctx.channels, msg, todayKey, () => store.getKv('pingwa_last_send_day'), (day) => store.setKv('pingwa_last_send_day', day),
-          () => { try { return (JSON.parse(store.getKv('pingwa_send_history') ?? '[]') as number[]).filter((at) => at > Date.now() - 30 * 86_400_000).length; } catch { return 0; } },
-          () => { let history: number[] = []; try { history = JSON.parse(store.getKv('pingwa_send_history') ?? '[]') as number[]; } catch { /* מתחילים היסטוריה תקינה */ } store.setKv('pingwa_send_history', JSON.stringify([...history.filter((at) => at > Date.now() - 30 * 86_400_000), Date.now()])); });
+        channelsResult = await dispatchWithQuota(ctx, ctx.channels, msg, todayKey);
+        if (ctx.channels.some((c) => c.name === 'whatsapp') && channelsResult.failed.some((f) => f.name === 'whatsapp')) {
+          store.setKv(PENDING_WHATSAPP_KEY, JSON.stringify({ subject: msg.subject, text: msg.text.slice(0, 1024) }));
+        }
       }
       const delivered = channelsResult.sent.length > 0;
       for (const { f } of toSend) if (delivered) store.upsertAlert(f, now.toISOString(), true);
@@ -244,9 +274,11 @@ async function maybeSendDigest(ctx: AppContext, sources: SourceResult[], openAle
     headline: openAlerts ? `⚠️ יש ${openAlerts} התראות פתוחות (פרטים בדשבורד)` : `✅ אין חשש למינוס ב-${analysis.horizonDays} הימים הקרובים`,
     accounts, upcoming, notes,
   };
-  const res = await dispatchWithWhatsAppDailyCap(ctx.channels, buildDigestMessage(digest, ctx.config.dashboard.publicUrl), today, () => ctx.store.getKv('pingwa_last_send_day'), (day) => ctx.store.setKv('pingwa_last_send_day', day),
-    () => { try { return (JSON.parse(ctx.store.getKv('pingwa_send_history') ?? '[]') as number[]).filter((at) => at > Date.now() - 30 * 86_400_000).length; } catch { return 0; } },
-    () => { let history: number[] = []; try { history = JSON.parse(ctx.store.getKv('pingwa_send_history') ?? '[]') as number[]; } catch { /* מתחילים היסטוריה תקינה */ } ctx.store.setKv('pingwa_send_history', JSON.stringify([...history.filter((at) => at > Date.now() - 30 * 86_400_000), Date.now()])); });
+  const msg = buildDigestMessage(digest, ctx.config.dashboard.publicUrl);
+  const res = await dispatchWithQuota(ctx, ctx.channels, msg, today);
+  if (ctx.channels.some((c) => c.name === 'whatsapp') && res.failed.some((f) => f.name === 'whatsapp')) {
+    ctx.store.setKv(PENDING_WHATSAPP_KEY, JSON.stringify({ subject: msg.subject, text: msg.text.slice(0, 1024) }));
+  }
   if (res.sent.length) ctx.store.setKv('last_digest', today);
 }
 
