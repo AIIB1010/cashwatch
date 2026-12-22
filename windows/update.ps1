@@ -1,3 +1,4 @@
+
 # CashWatch automatic updater.
 # The Node process starts this script and waits for update-ps-status.json.
 
@@ -41,7 +42,6 @@ try {
 
     $log = Join-Path $dataDir 'update.log'
 
-    # Write the startup confirmation before doing any other updater work.
     Status 'started'
     Log "Update script started. PID=$PID"
     Log "Installer=$Installer"
@@ -74,14 +74,15 @@ try {
     Start-Sleep -Seconds 2
 
     $installerLog = Join-Path $dataDir 'update-installer.log'
-    Log "Starting installer. Log=$installerLog"
+    Log "Starting installer silently. Log=$installerLog"
 
     $p = Start-Process `
         -FilePath $Installer `
         -ArgumentList @(
-            '/SILENT',
+            '/VERYSILENT',
             '/SUPPRESSMSGBOXES',
             '/NORESTART',
+            '/SP-',
             ('/LOG="' + $installerLog + '"')
         ) `
         -Wait `
