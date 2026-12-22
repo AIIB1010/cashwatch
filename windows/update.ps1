@@ -1,41 +1,129 @@
-# CashWatch – עדכון אוטומטי: עוצר את התוכנה, מריץ את המתקין בשקט (נתוני data לא נוגעים) ומפעיל מחדש.
-# מופעל מתוך התוכנה (src/update.ts) ואינו מיועד להרצה ידנית.
-param([Parameter(Mandatory = $true)][string]$Installer, [Parameter(Mandatory = $true)][string]$Root, [string]$StatusFile)
+# CashWatch automatic updater.
+# The Node process starts this script and waits for update-ps-status.json.
+
+param(
+    [Parameter(Mandatory = $true)][string]$Installer,
+    [Parameter(Mandatory = $true)][string]$Root,
+    [string]$StatusFile
+)
+
 $ErrorActionPreference = 'Stop'
-$log = Join-Path $Root 'data\update.log'
-function Log($m) { try { Add-Content -Path $log -Value ("{0} {1}" -f (Get-Date -Format 's'), $m) -Encoding UTF8 } catch { } }
-function Status($state, $message = '') {
-  if (-not $StatusFile) { return }
-  try { @{ state = $state; message = $message; at = (Get-Date).ToString('o') } | ConvertTo-Json -Compress | Set-Content -LiteralPath $StatusFile -Encoding UTF8 }
-  catch { Log "status write error ($state): $($_.Exception.Message)" }
+
+$log = $null
+
+function Log($message) {
+    try {
+        if ($log) {
+            Add-Content -LiteralPath $log -Value ("{0} {1}" -f (Get-Date -Format 's'), $message) -Encoding UTF8
+        }
+    } catch {
+        # Logging must not stop the updater.
+    }
 }
-Log "update start: $Installer"
-Status 'started'
+
+function Status($state, $message = '') {
+    if (-not $StatusFile) { return }
+
+    $payload = @{
+        state = $state
+        message = $message
+        at = (Get-Date).ToString('o')
+    } | ConvertTo-Json -Compress
+
+    Set-Content -LiteralPath $StatusFile -Value $payload -Encoding UTF8 -ErrorAction Stop
+}
+
 try {
-  # Keep executable strings ASCII: Windows PowerShell 5.1 reads non-BOM scripts using the local legacy code page.
-  if (-not (Test-Path -LiteralPath $Installer)) { throw "Installer not found: $Installer" }
-  Start-Sleep -Seconds 2
-  # עוצרים רק תהליכים של ההתקנה הזו (node של התיקייה, המגש, ה-wscript) – לא את הסקריפט הנוכחי
-  Get-CimInstance Win32_Process | Where-Object {
-    $_.CommandLine -and $_.ProcessId -ne $PID -and (
-      ($_.Name -eq 'node.exe' -and ($_.CommandLine -like "*$Root*" -or $_.ExecutablePath -like "$Root*")) -or
-      ($_.Name -match 'powershell|wscript' -and ($_.CommandLine -like '*CashWatch-Tray.ps1*' -or $_.CommandLine -like '*CashWatch.vbs*'))
-    )
-  } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-  Start-Sleep -Seconds 2
-  $installerLog = Join-Path $Root 'data\update-installer.log'
-  $p = Start-Process -FilePath $Installer -ArgumentList @('/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/LOG="' + $installerLog + '"')) -Wait -PassThru
-  Log "installer exit code: $($p.ExitCode)"
-  if ($p.ExitCode -ne 0) { throw "Installer exit code: $($p.ExitCode)" }
-  Status 'installed'
-} catch {
-  Log "error: $($_.Exception.Message)"
-  Status 'failed' $_.Exception.Message
+    $dataDir = Join-Path $Root 'data'
+    if (-not (Test-Path -LiteralPath $dataDir)) {
+        New-Item -ItemType Directory -Path $dataDir -Force | Out-Null
+    }
+
+    $log = Join-Path $dataDir 'update.log'
+
+    # Write the startup confirmation before doing any other updater work.
+    Status 'started'
+    Log "Update script started. PID=$PID"
+    Log "Installer=$Installer"
+    Log "Root=$Root"
+    Log "StatusFile=$StatusFile"
+
+    if (-not (Test-Path -LiteralPath $Installer -PathType Leaf)) {
+        throw "Installer not found: $Installer"
+    }
+
+    Start-Sleep -Seconds 2
+
+    # Stop only processes belonging to this CashWatch installation.
+    Get-CimInstance Win32_Process | Where-Object {
+        $_.CommandLine -and $_.ProcessId -ne $PID -and (
+            ($_.Name -eq 'node.exe' -and (
+                $_.CommandLine -like "*$Root*" -or
+                $_.ExecutablePath -like "$Root*"
+            )) -or
+            ($_.Name -match 'powershell|wscript' -and (
+                $_.CommandLine -like '*CashWatch-Tray.ps1*' -or
+                $_.CommandLine -like '*CashWatch.vbs*'
+            ))
+        )
+    } | ForEach-Object {
+        Log "Stopping process: $($_.Name), PID=$($_.ProcessId)"
+        Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+
+    Start-Sleep -Seconds 2
+
+    $installerLog = Join-Path $dataDir 'update-installer.log'
+    Log "Starting installer. Log=$installerLog"
+
+    $p = Start-Process `
+        -FilePath $Installer `
+        -ArgumentList @(
+            '/SILENT',
+            '/SUPPRESSMSGBOXES',
+            '/NORESTART',
+            ('/LOG="' + $installerLog + '"')
+        ) `
+        -Wait `
+        -PassThru
+
+    Log "Installer exit code: $($p.ExitCode)"
+
+    if ($p.ExitCode -ne 0) {
+        throw "Installer exit code: $($p.ExitCode)"
+    }
+
+    Status 'installed'
+    Log 'Update completed successfully.'
+}
+catch {
+    $message = $_.Exception.Message
+    Log "ERROR: $message"
+
+    try {
+        Status 'failed' $message
+    } catch {
+        Log "Could not write failure status: $($_.Exception.Message)"
+    }
 }
 finally {
-  try { Remove-Item -Path $Installer -Force -ErrorAction SilentlyContinue } catch { }
-  try {
-    Start-Process 'wscript.exe' -ArgumentList ('"' + (Join-Path $Root 'windows\CashWatch.vbs') + '"')
-    Log 'relaunched'
-  } catch { Log "relaunch error: $($_.Exception.Message)" }
+    try {
+        if ($Installer -and (Test-Path -LiteralPath $Installer)) {
+            Remove-Item -LiteralPath $Installer -Force -ErrorAction SilentlyContinue
+        }
+    } catch {
+        Log "Could not remove installer: $($_.Exception.Message)"
+    }
+
+    try {
+        $launcher = Join-Path $Root 'windows\CashWatch.vbs'
+        if (Test-Path -LiteralPath $launcher) {
+            Start-Process -FilePath 'wscript.exe' -ArgumentList ('"' + $launcher + '"')
+            Log 'CashWatch relaunch requested.'
+        } else {
+            Log "Launcher not found: $launcher"
+        }
+    } catch {
+        Log "Relaunch error: $($_.Exception.Message)"
+    }
 }
