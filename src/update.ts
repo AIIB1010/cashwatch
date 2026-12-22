@@ -25,11 +25,18 @@ export interface UpdateInfo {
 
 export const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
-const parse = (v: string): number[] => v.replace(/^v/, '').split('-')[0]!.split('.').map((x) => Number.parseInt(x, 10) || 0);
+const UPDATE_CACHE_KEY = 'update_cache';
+
+const parse = (v: string): number[] =>
+  v.replace(/^v/, '').split('-')[0]!.split('.').map((x) => Number.parseInt(x, 10) || 0);
+
 /** חיובי אם a חדשה מ-b */
 export function compareVersions(a: string, b: string): number {
   const x = parse(a), y = parse(b);
-  for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] ?? 0) - (y[i] ?? 0); if (d) return d; }
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const d = (x[i] ?? 0) - (y[i] ?? 0);
+    if (d) return d;
+  }
   return 0;
 }
 
@@ -39,77 +46,227 @@ export function updateForVersion(info: UpdateInfo | null, current: string): Upda
   return { ...info, current, available: !!info.latest && compareVersions(info.latest, current) > 0 };
 }
 
-type FetchFn = (url: string, init?: { signal?: AbortSignal; headers?: Record<string, string> }) => Promise<{ ok: boolean; status: number; json(): Promise<unknown>; text(): Promise<string>; arrayBuffer(): Promise<ArrayBuffer> }>;
+/** שומר את תוצאת בדיקת העדכון במסד הנתונים. */
+export function cacheUpdate(store: Store, info: UpdateInfo): void {
+  store.setKv(UPDATE_CACHE_KEY, JSON.stringify(info));
+}
+
+/** קורא את תוצאת בדיקת העדכון השמורה במסד הנתונים. */
+export function readCachedUpdate(store: Store): UpdateInfo | null {
+  try {
+    const raw = store.getKv(UPDATE_CACHE_KEY);
+    if (!raw) return null;
+
+    const info = JSON.parse(raw) as UpdateInfo;
+
+    if (
+      typeof info !== 'object' ||
+      info === null ||
+      typeof info.current !== 'string' ||
+      typeof info.available !== 'boolean' ||
+      typeof info.checkedAt !== 'string'
+    ) {
+      return null;
+    }
+
+    return info;
+  } catch {
+    return null;
+  }
+}
+
+type FetchFn = (url: string, init?: {
+  signal?: AbortSignal;
+  headers?: Record<string, string>;
+}) => Promise<{
+  ok: boolean;
+  status: number;
+  json(): Promise<unknown>;
+  text(): Promise<string>;
+  arrayBuffer(): Promise<ArrayBuffer>;
+}>;
+
 const ALLOWED_HOSTS = /^https:\/\/(github\.com|objects\.githubusercontent\.com|release-assets\.githubusercontent\.com)\//;
 
-export async function checkForUpdate(repo: string, current: string, fetchFn: FetchFn = fetch as unknown as FetchFn, now = new Date()): Promise<UpdateInfo> {
-  const base: UpdateInfo = { current, latest: null, available: false, checkedAt: now.toISOString() };
-  if (!REPO_RE.test(repo)) return { ...base, error: 'שם פרויקט לא תקין' };
+export async function checkForUpdate(
+  repo: string,
+  current: string,
+  fetchFn: FetchFn = fetch as unknown as FetchFn,
+  now = new Date(),
+): Promise<UpdateInfo> {
+  const base: UpdateInfo = {
+    current,
+    latest: null,
+    available: false,
+    checkedAt: now.toISOString(),
+  };
+
+  if (!REPO_RE.test(repo)) {
+    return { ...base, error: 'שם פרויקט לא תקין' };
+  }
+
   try {
-    const res = await fetchFn(`https://api.github.com/repos/${repo}/releases/latest`, { signal: AbortSignal.timeout(15_000), headers: { Accept: 'application/vnd.github+json', 'User-Agent': `CashWatch/${current}` } });
-    if (res.status === 404) return { ...base, error: 'לא נמצא Release ציבורי (הפרויקט פרטי, או שעוד לא פורסמה גרסה)' };
-    if (!res.ok) return { ...base, error: `GitHub החזיר ${res.status}` };
-    const j = (await res.json()) as { tag_name?: string; html_url?: string; body?: string; draft?: boolean; prerelease?: boolean; assets?: Array<{ name: string; browser_download_url: string }> };
-    if (!j.tag_name || j.draft || j.prerelease) return base;
+    const res = await fetchFn(
+      `https://api.github.com/repos/${repo}/releases/latest`,
+      {
+        signal: AbortSignal.timeout(15_000),
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': `CashWatch/${current}`,
+        },
+      },
+    );
+
+    if (res.status === 404) {
+      return {
+        ...base,
+        error: 'לא נמצא Release ציבורי (הפרויקט פרטי, או שעוד לא פורסמה גרסה)',
+      };
+    }
+
+    if (!res.ok) {
+      return { ...base, error: `GitHub החזיר ${res.status}` };
+    }
+
+    const j = (await res.json()) as {
+      tag_name?: string;
+      html_url?: string;
+      body?: string;
+      draft?: boolean;
+      prerelease?: boolean;
+      assets?: Array<{ name: string; browser_download_url: string }>;
+    };
+
+    if (!j.tag_name || j.draft || j.prerelease) {
+      return base;
+    }
+
     const latest = j.tag_name.replace(/^v/, '');
     const exe = j.assets?.find((a) => /^CashWatch-Setup-[\d.]+\.exe$/.test(a.name));
-    const sha = exe ? j.assets?.find((a) => a.name === `${exe.name}.sha256`) : undefined;
+    const sha = exe
+      ? j.assets?.find((a) => a.name === `${exe.name}.sha256`)
+      : undefined;
+
     return {
-      ...base, latest, available: compareVersions(latest, current) > 0, releaseUrl: j.html_url, notes: (j.body ?? '').slice(0, 2000),
-      assetUrl: exe && ALLOWED_HOSTS.test(exe.browser_download_url) ? exe.browser_download_url : undefined,
-      sha256Url: sha && ALLOWED_HOSTS.test(sha.browser_download_url) ? sha.browser_download_url : undefined,
+      ...base,
+      latest,
+      available: compareVersions(latest, current) > 0,
+      releaseUrl: j.html_url,
+      notes: (j.body ?? '').slice(0, 2000),
+      assetUrl: exe && ALLOWED_HOSTS.test(exe.browser_download_url)
+        ? exe.browser_download_url
+        : undefined,
+      sha256Url: sha && ALLOWED_HOSTS.test(sha.browser_download_url)
+        ? sha.browser_download_url
+        : undefined,
     };
   } catch (e) {
-    return { ...base, error: e instanceof Error ? e.message : String(e) };
+    return {
+      ...base,
+      error: e instanceof Error ? e.message : String(e),
+    };
   }
 }
 
 /** מוריד את המתקין, מאמת SHA-256 מול הקובץ שבאותו Release, ומחזיר נתיב. זורק שגיאה אם האימות נכשל. */
-export async function downloadInstaller(info: UpdateInfo, dir: string, fetchFn: FetchFn = fetch as unknown as FetchFn): Promise<string> {
-  if (!info.assetUrl || !info.sha256Url) throw new Error('ל-Release אין קובץ התקנה עם checksum – אי אפשר לעדכן אוטומטית. הורד ידנית מדף ה-Release.');
-  const want = ((await (await fetchFn(info.sha256Url, { signal: AbortSignal.timeout(30_000) })).text()).trim().split(/\s+/)[0] ?? '').toLowerCase();
-  if (!/^[0-9a-f]{64}$/.test(want)) throw new Error('קובץ ה-checksum לא תקין');
-  const res = await fetchFn(info.assetUrl, { signal: AbortSignal.timeout(10 * 60_000) });
-  if (!res.ok) throw new Error(`הורדת המתקין נכשלה (${res.status})`);
+export async function downloadInstaller(
+  info: UpdateInfo,
+  dir: string,
+  fetchFn: FetchFn = fetch as unknown as FetchFn,
+): Promise<string> {
+  if (!info.assetUrl || !info.sha256Url) {
+    throw new Error('ל-Release אין קובץ התקנה עם checksum – אי אפשר לעדכן אוטומטית. הורד ידנית מדף ה-Release.');
+  }
+
+  const want = (
+    (await (await fetchFn(info.sha256Url, {
+      signal: AbortSignal.timeout(30_000),
+    })).text()).trim().split(/\s+/)[0] ?? ''
+  ).toLowerCase();
+
+  if (!/^[0-9a-f]{64}$/.test(want)) {
+    throw new Error('קובץ ה-checksum לא תקין');
+  }
+
+  const res = await fetchFn(info.assetUrl, {
+    signal: AbortSignal.timeout(10 * 60_000),
+  });
+
+  if (!res.ok) {
+    throw new Error(`הורדת המתקין נכשלה (${res.status})`);
+  }
+
   const buf = Buffer.from(await res.arrayBuffer());
-  if (buf.length < 1_000_000 || buf.length > 400_000_000) throw new Error('גודל המתקין חריג');
+
+  if (buf.length < 1_000_000 || buf.length > 400_000_000) {
+    throw new Error('גודל המתקין חריג');
+  }
+
   const got = createHash('sha256').update(buf).digest('hex');
-  if (got !== want) throw new Error('אימות ה-checksum נכשל – הקובץ שהורד לא תואם. העדכון בוטל.');
+
+  if (got !== want) {
+    throw new Error('אימות ה-checksum נכשל – הקובץ שהורד לא תואם. העדכון בוטל.');
+  }
+
   fs.mkdirSync(dir, { recursive: true });
+
   const file = path.join(dir, `CashWatch-Setup-${info.latest}.exe`);
   fs.writeFileSync(file, buf);
+
   return file;
 }
 
 export function projectRootDir(): string {
   let dir = path.dirname(fileURLToPath(import.meta.url));
-  for (let i = 0; i < 5; i++) { if (fs.existsSync(path.join(dir, 'package.json'))) return dir; dir = path.dirname(dir); }
+
+  for (let i = 0; i < 5; i++) {
+    if (fs.existsSync(path.join(dir, 'package.json'))) return dir;
+    dir = path.dirname(dir);
+  }
+
   return process.cwd();
 }
 
 /** התקנה מקובץ ההתקנה (עם Node מובנה): רק שם אפשר להחליף קבצים בבטחה אוטומטית */
-export function canAutoInstall(root = projectRootDir(), platform: NodeJS.Platform = process.platform): boolean {
-  return platform === 'win32' && fs.existsSync(path.join(root, 'runtime', 'node.exe')) && fs.existsSync(path.join(root, 'windows', 'update.ps1'));
+export function canAutoInstall(
+  root = projectRootDir(),
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  return platform === 'win32'
+    && fs.existsSync(path.join(root, 'runtime', 'node.exe'))
+    && fs.existsSync(path.join(root, 'windows', 'update.ps1'));
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** מפעיל את סקריפט העדכון, מתעד את הפעלתו ומחכה לאישור מ-PowerShell. */
-export async function launchUpdater(installer: string, root = projectRootDir()): Promise<void> {
+export async function launchUpdater(
+  installer: string,
+  root = projectRootDir(),
+): Promise<void> {
   const script = path.join(root, 'windows', 'update.ps1');
   const dataDir = path.join(root, 'data');
   const psStatus = path.join(dataDir, 'update-ps-status.json');
   const nodeLog = path.join(dataDir, 'update-node.log');
   const psLog = path.join(dataDir, 'update-powershell.log');
 
-  if (!fs.existsSync(script)) throw new Error(`סקריפט העדכון חסר: ${script}`);
-  if (!fs.existsSync(installer)) throw new Error(`קובץ המתקין שהורד לא נמצא: ${installer}`);
+  if (!fs.existsSync(script)) {
+    throw new Error(`סקריפט העדכון חסר: ${script}`);
+  }
+
+  if (!fs.existsSync(installer)) {
+    throw new Error(`קובץ המתקין שהורד לא נמצא: ${installer}`);
+  }
 
   fs.mkdirSync(dataDir, { recursive: true });
 
   const log = (message: string) => {
     try {
-      fs.appendFileSync(nodeLog, `${new Date().toISOString()} ${message}\r\n`, 'utf8');
+      fs.appendFileSync(
+        nodeLog,
+        `${new Date().toISOString()} ${message}\r\n`,
+        'utf8',
+      );
     } catch {
       // הלוג הוא כלי אבחון; כשל בכתיבתו לא יעצור את העדכון.
     }
@@ -118,23 +275,37 @@ export async function launchUpdater(installer: string, root = projectRootDir()):
   try {
     fs.rmSync(psStatus, { force: true });
   } catch (e) {
-    throw new Error(`לא ניתן לנקות את קובץ מצב העדכון: ${e instanceof Error ? e.message : String(e)}`);
+    throw new Error(
+      `לא ניתן לנקות את קובץ מצב העדכון: ${e instanceof Error ? e.message : String(e)}`,
+    );
   }
 
   const powerShell = process.env.SystemRoot
-    ? path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    ? path.join(
+        process.env.SystemRoot,
+        'System32',
+        'WindowsPowerShell',
+        'v1.0',
+        'powershell.exe',
+      )
     : 'powershell.exe';
 
   const args = [
     '-NoLogo',
     '-NoProfile',
     '-NonInteractive',
-    '-ExecutionPolicy', 'Bypass',
-    '-WindowStyle', 'Hidden',
-    '-File', script,
-    '-Installer', installer,
-    '-Root', root,
-    '-StatusFile', psStatus,
+    '-ExecutionPolicy',
+    'Bypass',
+    '-WindowStyle',
+    'Hidden',
+    '-File',
+    script,
+    '-Installer',
+    installer,
+    '-Root',
+    root,
+    '-StatusFile',
+    psStatus,
   ];
 
   log(`Preparing updater. PowerShell=${powerShell}`);
@@ -145,45 +316,62 @@ export async function launchUpdater(installer: string, root = projectRootDir()):
   log(`PowerShell log=${psLog}`);
 
   let logFd: number;
+
   try {
     logFd = fs.openSync(psLog, 'a');
   } catch (e) {
-    throw new Error(`לא ניתן ליצור לוג ל-PowerShell: ${e instanceof Error ? e.message : String(e)}`);
+    throw new Error(
+      `לא ניתן ליצור לוג ל-PowerShell: ${e instanceof Error ? e.message : String(e)}`,
+    );
   }
 
-  let childExit: { code: number | null; signal: NodeJS.Signals | null } | null = null;
+  const child = await new Promise<import('node:child_process').ChildProcess>(
+    (resolve, reject) => {
+      const proc = spawn(powerShell, args, {
+        detached: true,
+        stdio: ['ignore', logFd, logFd],
+        windowsHide: true,
+      });
 
-  const child = await new Promise<import('node:child_process').ChildProcess>((resolve, reject) => {
-    const proc = spawn(powerShell, args, {
-      detached: true,
-      stdio: ['ignore', logFd, logFd],
-      windowsHide: true,
-    });
+      proc.once('error', (e) => {
+        try {
+          fs.closeSync(logFd);
+        } catch {
+          // already closed
+        }
 
-    proc.once('error', (e) => {
-      try { fs.closeSync(logFd); } catch { /* already closed */ }
-      log(`PowerShell spawn error: ${e.message}`);
-      reject(new Error(`לא ניתן להפעיל את PowerShell: ${e.message}. פרטים: ${psLog}`));
-    });
+        log(`PowerShell spawn error: ${e.message}`);
+        reject(
+          new Error(`לא ניתן להפעיל את PowerShell: ${e.message}. פרטים: ${psLog}`),
+        );
+      });
 
-    proc.once('spawn', () => {
-      try { fs.closeSync(logFd); } catch { /* already closed */ }
-      log(`PowerShell process spawned. PID=${proc.pid ?? 'unknown'}`);
-      proc.unref();
-      resolve(proc);
-    });
+      proc.once('spawn', () => {
+        try {
+          fs.closeSync(logFd);
+        } catch {
+          // already closed
+        }
 
-    proc.once('exit', (code, signal) => {
-      childExit = { code, signal };
-      log(`PowerShell process exited. Code=${code}; Signal=${signal}`);
-    });
-  });
+        log(`PowerShell process spawned. PID=${proc.pid ?? 'unknown'}`);
+        proc.unref();
+        resolve(proc);
+      });
+
+      proc.once('exit', (code, signal) => {
+        log(`PowerShell process exited. Code=${code}; Signal=${signal}`);
+      });
+    },
+  );
 
   // ממתינים עד 15 שניות לאישור מפורש מהסקריפט.
   for (let i = 0; i < 150; i++) {
     try {
       const raw = fs.readFileSync(psStatus, 'utf8').replace(/^\uFEFF/, '');
-      const state = JSON.parse(raw) as { state?: string; message?: string };
+      const state = JSON.parse(raw) as {
+        state?: string;
+        message?: string;
+      };
 
       if (state.state === 'started') {
         log('PowerShell confirmed: started');
@@ -208,8 +396,9 @@ export async function launchUpdater(installer: string, root = projectRootDir()):
       }
     }
 
-    if (childExit) {
-      const detail = `PowerShell נסגר לפני אישור התחלה. ExitCode=${childExit.code}; Signal=${childExit.signal}`;
+    // ChildProcess מתעדכן על ידי Node כאשר התהליך מסתיים.
+    if (child.exitCode !== null || child.signalCode !== null) {
+      const detail = `PowerShell נסגר לפני אישור התחלה. ExitCode=${child.exitCode}; Signal=${child.signalCode}`;
       log(detail);
       throw new Error(`${detail}. בדוק את ${psLog}`);
     }
@@ -218,5 +407,8 @@ export async function launchUpdater(installer: string, root = projectRootDir()):
   }
 
   log('Timeout: PowerShell did not write a started status within 15 seconds.');
-  throw new Error(`PowerShell הופעל אך לא אישר שהסקריפט התחיל בתוך 15 שניות. בדוק את ${psLog} ואת ${nodeLog}`);
+
+  throw new Error(
+    `PowerShell הופעל אך לא אישר שהסקריפט התחיל בתוך 15 שניות. בדוק את ${psLog} ואת ${nodeLog}`,
+  );
 }
