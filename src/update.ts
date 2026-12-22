@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import type { Store } from './db.ts';
 
@@ -248,7 +248,7 @@ export async function launchUpdater(
   const dataDir = path.join(root, 'data');
   const psStatus = path.join(dataDir, 'update-ps-status.json');
   const nodeLog = path.join(dataDir, 'update-node.log');
-  const psLog = path.join(dataDir, 'update-powershell.log');
+  const updaterLog = path.join(dataDir, 'update.log');
 
   if (!fs.existsSync(script)) {
     throw new Error(`סקריפט העדכון חסר: ${script}`);
@@ -268,7 +268,7 @@ export async function launchUpdater(
         'utf8',
       );
     } catch {
-      // הלוג הוא כלי אבחון; כשל בכתיבתו לא יעצור את העדכון.
+      // The diagnostic log must not stop the update.
     }
   };
 
@@ -290,7 +290,7 @@ export async function launchUpdater(
       )
     : 'powershell.exe';
 
-  const args = [
+  const updaterArgs = [
     '-NoLogo',
     '-NoProfile',
     '-NonInteractive',
@@ -313,58 +313,67 @@ export async function launchUpdater(
   log(`Installer=${installer}`);
   log(`Root=${root}`);
   log(`PS status=${psStatus}`);
-  log(`PowerShell log=${psLog}`);
+  log(`Updater log=${updaterLog}`);
 
-  let logFd: number;
+  // Do not use Node's detached spawn on Windows here. On the affected setup,
+  // PowerShell processes created that way receive a spawn event but never run
+  // their script. Start a short-lived PowerShell launcher synchronously instead;
+  // it creates the real updater with Start-Process, which survives this process.
+  const payload = Buffer.from(
+    JSON.stringify({ executable: powerShell, args: updaterArgs }),
+    'utf8',
+  ).toString('base64');
 
-  try {
-    logFd = fs.openSync(psLog, 'a');
-  } catch (e) {
-    throw new Error(
-      `לא ניתן ליצור לוג ל-PowerShell: ${e instanceof Error ? e.message : String(e)}`,
-    );
-  }
+  const launcher = [
+    `$ErrorActionPreference = 'Stop'`,
+    `$payload = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${payload}')) | ConvertFrom-Json`,
+    `$quotedArgs = @($payload.args | ForEach-Object { '"' + ([string]$_).Replace('"', '\\"') + '"' })`,
+    `$child = Start-Process -FilePath $payload.executable -ArgumentList ($quotedArgs -join ' ') -WindowStyle Hidden -PassThru`,
+    `Write-Output $child.Id`,
+  ].join('; ');
 
-  const child = await new Promise<import('node:child_process').ChildProcess>(
-    (resolve, reject) => {
-      const proc = spawn(powerShell, args, {
-        detached: true,
-        stdio: ['ignore', logFd, logFd],
-        windowsHide: true,
-      });
+  const encodedLauncher = Buffer.from(launcher, 'utf16le').toString('base64');
+  log('Starting detached updater through PowerShell Start-Process.');
 
-      proc.once('error', (e) => {
-        try {
-          fs.closeSync(logFd);
-        } catch {
-          // already closed
-        }
-
-        log(`PowerShell spawn error: ${e.message}`);
-        reject(
-          new Error(`לא ניתן להפעיל את PowerShell: ${e.message}. פרטים: ${psLog}`),
-        );
-      });
-
-      proc.once('spawn', () => {
-        try {
-          fs.closeSync(logFd);
-        } catch {
-          // already closed
-        }
-
-        log(`PowerShell process spawned. PID=${proc.pid ?? 'unknown'}`);
-        proc.unref();
-        resolve(proc);
-      });
-
-      proc.once('exit', (code, signal) => {
-        log(`PowerShell process exited. Code=${code}; Signal=${signal}`);
-      });
+  const launch = spawnSync(
+    powerShell,
+    [
+      '-NoLogo',
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-EncodedCommand',
+      encodedLauncher,
+    ],
+    {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 15_000,
+      maxBuffer: 1024 * 1024,
     },
   );
 
-  // ממתינים עד 15 שניות לאישור מפורש מהסקריפט.
+  if (launch.error) {
+    log(`PowerShell launcher error: ${launch.error.message}`);
+    throw new Error(
+      `לא ניתן להפעיל את מפעיל העדכון: ${launch.error.message}. פרטים: ${updaterLog}`,
+    );
+  }
+
+  if (launch.status !== 0) {
+    const detail = (launch.stderr || launch.stdout || `ExitCode=${launch.status}`).trim();
+    log(`PowerShell launcher failed. ExitCode=${launch.status}; ${detail}`);
+    throw new Error(`הפעלת תהליך העדכון נכשלה: ${detail}. פרטים: ${updaterLog}`);
+  }
+
+  const childPid = (launch.stdout ?? '').trim();
+  log(`Updater process created. PID=${childPid || 'not reported'}`);
+  if (launch.stderr?.trim()) {
+    log(`PowerShell launcher stderr: ${launch.stderr.trim()}`);
+  }
+
+  // Wait for the real updater script to confirm that it has started.
   for (let i = 0; i < 150; i++) {
     try {
       const raw = fs.readFileSync(psStatus, 'utf8').replace(/^\uFEFF/, '');
@@ -374,41 +383,33 @@ export async function launchUpdater(
       };
 
       if (state.state === 'started') {
-        log('PowerShell confirmed: started');
+        log('Updater script confirmed: started');
         return;
       }
 
       if (state.state === 'failed') {
         const message = state.message || 'PowerShell דיווח על כישלון ללא פירוט';
-        log(`PowerShell reported failure: ${message}`);
-        throw new Error(`${message}. פרטים: ${psLog}`);
+        log(`Updater script reported failure: ${message}`);
+        throw new Error(`${message}. פרטים: ${updaterLog}`);
       }
 
       if (state.state === 'installed') {
-        log('PowerShell reported installed');
+        log('Updater script reported installed');
         return;
       }
     } catch (e) {
       if (e instanceof SyntaxError) {
-        // ייתכן שהקובץ עדיין נכתב; ננסה שוב.
+        // The status file may be in the middle of being written; retry.
       } else if (e instanceof Error && !/ENOENT/.test(e.message)) {
         throw e;
       }
     }
 
-    // ChildProcess מתעדכן על ידי Node כאשר התהליך מסתיים.
-    if (child.exitCode !== null || child.signalCode !== null) {
-      const detail = `PowerShell נסגר לפני אישור התחלה. ExitCode=${child.exitCode}; Signal=${child.signalCode}`;
-      log(detail);
-      throw new Error(`${detail}. בדוק את ${psLog}`);
-    }
-
     await sleep(100);
   }
 
-  log('Timeout: PowerShell did not write a started status within 15 seconds.');
-
+  log('Timeout: updater script did not write a started status within 15 seconds.');
   throw new Error(
-    `PowerShell הופעל אך לא אישר שהסקריפט התחיל בתוך 15 שניות. בדוק את ${psLog} ואת ${nodeLog}`,
+    `תהליך העדכון נוצר (PID=${childPid || 'לא ידוע'}), אך הסקריפט לא אישר התחלה בתוך 15 שניות. בדוק את ${updaterLog} ואת ${nodeLog}`,
   );
 }
