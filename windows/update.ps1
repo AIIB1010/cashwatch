@@ -74,11 +74,18 @@ try {
     # The dashboard is a separate Edge app window and survives when its Node server stops.
     # Its profile is unique to this CashWatch installation, so close only that window tree.
     $appProfile = Join-Path $Root 'data\app-window'
-    Get-CimInstance Win32_Process | Where-Object {
-        $_.Name -match '^(msedge|chrome)\.exe$' -and $_.CommandLine -and $_.CommandLine -like "*$appProfile*"
-    } | ForEach-Object {
-        Log "Closing old CashWatch browser window: $($_.Name), PID=$($_.ProcessId)"
-        & taskkill.exe /PID $_.ProcessId /T /F 2>$null | Out-Null
+    $appWindows = @(Get-CimInstance Win32_Process | Where-Object {
+        $_.Name -match '^(msedge|chrome)\.exe$' -and $_.CommandLine -and
+        $_.CommandLine -like "*$appProfile*" -and $_.CommandLine -like '*--app=http://localhost*'
+    })
+    if ($appWindows.Count -eq 0) {
+        Log "No CashWatch browser window found for profile: $appProfile"
+    } else {
+        foreach ($window in $appWindows) {
+            Log "Closing old CashWatch browser process tree: $($window.Name), PID=$($window.ProcessId)"
+            & taskkill.exe /PID $window.ProcessId /T /F 2>$null | Out-Null
+            Log "taskkill exit code for PID $($window.ProcessId): $LASTEXITCODE"
+        }
     }
 
     Start-Sleep -Seconds 2
