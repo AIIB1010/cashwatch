@@ -53,12 +53,20 @@ export class RealScrapeProvider implements ScrapeProvider {
       storeFailureScreenShotPath: failureScreenshotPath,
       skipCloseBrowser: true,
       preparePage: async (page: import('puppeteer').Page) => {
+        const capturePage = async () => {
+          try {
+            const image = Buffer.from(await page.screenshot({ type: 'png' }));
+            if (image.length > 5_000) screenshotBeforePageClose = image;
+          } catch { /* הדף אולי כבר נסגר */ }
+        };
+        page.on('load', () => { void capturePage(); });
         const closePage = page.close.bind(page);
         page.close = async (options) => {
-          try { screenshotBeforePageClose = Buffer.from(await page.screenshot({ type: 'png' })); } catch { /* הדף אולי כבר נסגר */ }
+          await capturePage();
           return closePage(options);
         };
       },
+      includeRawTransaction: req.provider === 'mizrahi',
     } as never);
 
     const creds = { ...req.credentials } as Record<string, unknown>;
@@ -90,6 +98,23 @@ export class RealScrapeProvider implements ScrapeProvider {
           if (screenshotBeforePageClose) fs.writeFileSync(failureScreenshotPath, screenshotBeforePageClose);
           const pages = await browser.pages();
           if (!screenshotBeforePageClose) await pages[0]?.screenshot({ path: failureScreenshotPath, fullPage: true }).catch(() => {});
+          if (req.provider === 'mizrahi') {
+            const invalid = (result.accounts ?? []).flatMap((a) => a.txns.map((t, index) => ({ t, index })))
+              .filter(({ t }) => !Number.isFinite(amountFor(t)))
+              .map(({ t, index }) => {
+                const raw = (t as typeof t & { rawTransaction?: unknown }).rawTransaction;
+                const rows = (Array.isArray(raw) ? raw : [raw]).filter((row): row is Record<string, unknown> => !!row && typeof row === 'object');
+                return {
+                  index,
+                  chargedAmountType: typeof t.chargedAmount,
+                  originalAmountType: typeof t.originalAmount,
+                  amountFields: rows.flatMap((row) => Object.entries(row)
+                    .filter(([key]) => /amount|sum|schum/i.test(key))
+                    .map(([key, value]) => ({ key, type: typeof value, value: typeof value === 'string' || typeof value === 'number' ? value : null }))),
+                };
+              });
+            try { fs.writeFileSync(path.join(path.dirname(path.dirname(req.profileDir)), `debug-${req.sourceId}-invalid-amount.json`), JSON.stringify(invalid, null, 2)); } catch { /* אבחון לא צריך לעצור איסוף */ }
+          }
         }
       }
     } finally {

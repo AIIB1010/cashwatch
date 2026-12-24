@@ -141,7 +141,7 @@ test('צילום מסך של כישלון: מוגש לפי מקור (האחרו�
   fs.mkdirSync(path.join(dir, 'failures'));
   fs.writeFileSync(path.join(dir, 'failures', 'mizrahi-1-100.png'), Buffer.from('OLD'));
   const newer = path.join(dir, 'failures', 'mizrahi-1-200.png');
-  fs.writeFileSync(newer, Buffer.from('NEWER'));
+  fs.writeFileSync(newer, Buffer.concat([Buffer.from('NEWER'), Buffer.alloc(6000)]));
   const failedAt = new Date();
   store.markAttempt('mizrahi-1', failedAt.toISOString());
   store.markFailure('mizrahi-1', failedAt.toISOString(), 'NETWORK: test', 1);
@@ -152,7 +152,7 @@ test('צילום מסך של כישלון: מוגש לפי מקור (האחרו�
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const ok = await fetch(`${base}/api/failures/mizrahi-1`);
   assert.equal(ok.status, 200);
-  assert.equal(await ok.text(), 'NEWER');
+  assert.ok((await ok.text()).startsWith('NEWER'));
   assert.equal((await fetch(`${base}/api/failures/none-1`)).status, 404);
   store.markAttempt('mizrahi-1', new Date(Date.now() + 10_000).toISOString());
   store.markFailure('mizrahi-1', new Date(Date.now() + 10_000).toISOString(), 'NETWORK: newest attempt', 1);

@@ -17,7 +17,9 @@ export function currentFailureScreenshot(dataDir: string, sourceId: string, stat
     for (const name of fs.readdirSync(dir)) {
       if (!name.startsWith(`${sourceId}-`) || !name.endsWith('.png')) continue;
       const file = path.join(dir, name);
-      const at = fs.statSync(file).mtimeMs;
+      const stat = fs.statSync(file);
+      if (stat.size <= 5_000) continue; // דף ריק אינו צילום כישלון שימושי
+      const at = stat.mtimeMs;
       if (!newest || at > newest.at) newest = { file, at };
     }
   } catch { /* directory may not exist */ }
