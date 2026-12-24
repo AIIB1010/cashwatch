@@ -4,12 +4,23 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { canAutoInstall, checkForUpdate, compareVersions, downloadInstaller, updateForVersion } from '../src/update.ts';
+import { canAutoInstall, checkForUpdate, checkScraperVersion, compareVersions, downloadInstaller, updateForVersion } from '../src/update.ts';
 
 test('מטמון עדכון נבדק מחדש מול הגרסה שרצה כדי לא להציג עדכון שכבר הותקן', () => {
   const cached = { current: '1.4.7', latest: '1.4.8', available: true, checkedAt: '2026-12-20T12:00:00Z' };
   assert.equal(updateForVersion(cached, '1.4.8')?.available, false);
   assert.equal(updateForVersion(cached, '1.4.7')?.available, true);
+  const withScraper = { ...cached, scraper: { current: '6.13.2', latest: '6.13.3', available: true, checkedAt: cached.checkedAt } };
+  assert.equal(updateForVersion(withScraper, '1.4.8', '6.13.3')?.scraper?.available, false);
+});
+
+test('בדיקת גרסת ספריית הגירוד מול תג latest של npm', async () => {
+  const latest = await checkScraperVersion('6.13.2', async () => resp({ version: '6.13.3' }));
+  assert.equal(latest.available, true);
+  assert.equal(latest.latest, '6.13.3');
+  assert.equal((await checkScraperVersion('6.13.3', async () => resp({ version: '6.13.3' }))).available, false);
+  assert.match((await checkScraperVersion('6.13.2', async () => resp({ version: 'latest' }))).error!, /לא תקין/);
+  assert.match((await checkScraperVersion('6.13.2', async () => resp({}, 503))).error!, /503/);
 });
 
 const rel = (over: object = {}) => ({
@@ -38,6 +49,11 @@ test('בדיקת עדכון: גרסה חדשה, גרסה זהה, טיוטה/Rele
   assert.match((await checkForUpdate('bad repo!', '1.3.1', async () => resp(rel()))).error!, /לא תקין/);
   const evil = rel({ assets: [{ name: 'CashWatch-Setup-1.4.0.exe', browser_download_url: 'https://evil.example/x.exe' }] });
   assert.equal((await checkForUpdate('o/r', '1.3.1', async () => resp(evil))).assetUrl, undefined, 'רק כתובות GitHub');
+});
+
+test('Release מצהיר איזו גרסת גירוד עברה בדיקות ונכללה במתקין', async () => {
+  const info = await checkForUpdate('o/r', '1.3.1', async () => resp(rel({ body: 'CashWatch-Scraper-Version: 6.13.3' })));
+  assert.equal(info.scraperBundledVersion, '6.13.3');
 });
 
 test('הורדת מתקין: מאמת SHA-256, דוחה אי-התאמה וחוסר checksum', async () => {

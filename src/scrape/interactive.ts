@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { withBrowserLock } from './lock.ts';
+import { closeBrowser } from './browserLifecycle.ts';
 import { clearProfileLocks, resolveBrowserPath } from './profile.ts';
 
 /**
@@ -22,11 +23,15 @@ async function interactiveLoginLocked(opts: { profileDir: string; url: string; o
     ignoreDefaultArgs: ['--enable-automation'],
     args: ['--disable-blink-features=AutomationControlled', '--start-maximized'],
   });
-  const page = (await browser.pages())[0] ?? (await browser.newPage());
-  await page.goto(opts.url).catch(() => {});
-  opts.onOpen?.();
-  // לא משאירים חלון פתוח (ומנעול דפדפן תפוס) לנצח
-  const limit = setTimeout(() => { void browser.close().catch(() => {}); }, 15 * 60_000);
-  await new Promise<void>((resolve) => browser.on('disconnected', () => resolve()));
-  clearTimeout(limit);
+  const disconnected = new Promise<void>((resolve) => browser.once('disconnected', resolve));
+  const limit = setTimeout(() => { void closeBrowser(browser); }, 15 * 60_000);
+  try {
+    const page = (await browser.pages())[0] ?? (await browser.newPage());
+    await page.goto(opts.url).catch(() => {});
+    opts.onOpen?.();
+    await disconnected;
+  } finally {
+    clearTimeout(limit);
+    await closeBrowser(browser);
+  }
 }

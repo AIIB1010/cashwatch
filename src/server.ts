@@ -13,8 +13,9 @@ import { registerSettingsApi } from './settingsApi.ts';
 import { withHint } from './scrape/types.ts';
 import { getLogo, removeLogo, saveCustomLogo } from './logos.ts';
 import { apiV1Router } from './apiV1.ts';
-import { cacheUpdate, canAutoInstall, checkForUpdate, downloadInstaller, launchUpdater, projectRootDir, readCachedUpdate, REPO_RE, updateForVersion, type UpdateInfo } from './update.ts';
+import { cacheUpdate, canAutoInstall, checkForUpdate, checkScraperVersion, downloadInstaller, installedScraperVersion, launchUpdater, projectRootDir, readCachedUpdate, REPO_RE, updateForVersion, type UpdateInfo } from './update.ts';
 import { cleanupIssuerItems, detectAndFile, explainDetection } from './patterns.ts';
+import { currentFailureScreenshot } from './scrape/failureScreenshot.ts';
 
 export { APP_VERSION } from './version.ts';
 import { APP_VERSION } from './version.ts';
@@ -26,6 +27,17 @@ function projectRoot(): string {
     dir = path.dirname(dir);
   }
   throw new Error('לא נמצאה תיקיית web');
+}
+
+async function checkAndCacheUpdate(ctx: AppContext): Promise<UpdateInfo> {
+  const currentScraper = installedScraperVersion();
+  const [info, scraper] = await Promise.all([
+    checkForUpdate(ctx.config.update.repo, APP_VERSION),
+    currentScraper ? checkScraperVersion(currentScraper) : Promise.resolve(undefined),
+  ]);
+  const combined = { ...info, scraper };
+  cacheUpdate(ctx.store, combined);
+  return combined;
 }
 
 const recurringSchema = z.object({
@@ -98,7 +110,7 @@ export function createApp(ctx: AppContext, hooks: { onScheduleChange?: () => voi
     res.json({
       version: APP_VERSION,
       locked: !!ctx.settings?.locked,
-      update: (() => { const u = updateForVersion(readCachedUpdate(ctx.store), APP_VERSION); return u?.available ? { latest: u.latest, releaseUrl: u.releaseUrl ?? null } : null; })(),
+      update: (() => { const u = updateForVersion(readCachedUpdate(ctx.store), APP_VERSION, installedScraperVersion() ?? undefined); return u?.available ? { latest: u.latest, releaseUrl: u.releaseUrl ?? null } : null; })(),
       detection: explainDetection(ctx),
       now: (ctx.nowFn?.() ?? new Date()).toISOString(),
       today: analysis.today,
@@ -111,7 +123,7 @@ export function createApp(ctx: AppContext, hooks: { onScheduleChange?: () => voi
       alerts: findings.map((f) => ({ ...f, firstSeen: states.get(f.key)?.firstSeen ?? null, lastNotified: states.get(f.key)?.lastNotified ?? null })),
       sources: [...labels.values()].map((s) => {
         const st = ctx.store.listSourceStatus().find((x) => x.sourceId === s.id);
-        return { id: s.id, label: s.label, provider: s.provider, lastAttemptAt: st?.lastAttemptAt ?? null, lastSuccessAt: st?.lastSuccessAt ?? null, lastError: st?.lastError ? withHint(st.lastError) : null, balanceHints: readBalanceHints(ctx.dataDir, s.id), attempts: ctx.store.recentAttempts(s.id, 14) };
+        return { id: s.id, label: s.label, provider: s.provider, lastAttemptAt: st?.lastAttemptAt ?? null, lastSuccessAt: st?.lastSuccessAt ?? null, lastError: st?.lastError ? withHint(st.lastError) : null, failureScreenshotAvailable: !!currentFailureScreenshot(ctx.dataDir, s.id, st), balanceHints: readBalanceHints(ctx.dataDir, s.id), attempts: ctx.store.recentAttempts(s.id, 14) };
       }),
       recurring: ctx.store.listRecurring(),
       runs: ctx.store.listRuns(8),
@@ -204,7 +216,7 @@ export function createApp(ctx: AppContext, hooks: { onScheduleChange?: () => voi
   };
   const updateView = () => ({
     current: APP_VERSION, autoCheck: ctx.config.update.autoCheck, repo: ctx.config.update.repo, canAutoInstall: canAutoInstall(),
-    info: updateForVersion(readCachedUpdate(ctx.store), APP_VERSION), apply: (() => {
+    info: updateForVersion(readCachedUpdate(ctx.store), APP_VERSION, installedScraperVersion() ?? undefined), apply: (() => {
       if (applyState.state === 'error' || applyState.state === 'downloading' || applyState.state === 'installing') return applyState;
       try {
         const status = JSON.parse(fs.readFileSync(launchStatusPath, 'utf8').replace(/^\uFEFF/, '')) as { state?: string; message?: string };
@@ -214,7 +226,7 @@ export function createApp(ctx: AppContext, hooks: { onScheduleChange?: () => voi
       return applyState;
     })(),
   });
-  const doCheck = async (): Promise<UpdateInfo> => { const info = await checkForUpdate(ctx.config.update.repo, APP_VERSION); cacheUpdate(ctx.store, info); return info; };
+  const doCheck = () => checkAndCacheUpdate(ctx);
   app.get('/api/update', (_req, res) => { res.json(updateView()); });
   app.post('/api/update/check', handle(async (_req, res) => { await doCheck(); res.json(updateView()); }));
   app.put('/api/update/settings', handle((req, res) => {
@@ -363,11 +375,14 @@ export function startServer(ctx: AppContext): { close: () => void } {
       if (!ctx.config.update.autoCheck) return;
       const last = readCachedUpdate(ctx.store)?.checkedAt;
       if (last && Date.now() - new Date(last).getTime() < 23 * 3600_000) return;
-      const info = await checkForUpdate(ctx.config.update.repo, APP_VERSION);
-      cacheUpdate(ctx.store, info);
-      if (info.available && ctx.store.getKv('update_notified') !== info.latest) {
-        ctx.store.setKv('update_notified', info.latest ?? '');
-        void import('./notify/desktop.ts').then((m) => m.sendDesktopNotification('CashWatch: יש גרסה חדשה', `גרסה ${info.latest} זמינה. היכנס להגדרות ← עדכונים כדי לעדכן.`)).catch(() => {});
+        const info = await checkAndCacheUpdate(ctx);
+      const noticeKey = info.available ? `cashwatch:${info.latest}` : info.scraper?.available ? `scraper:${info.scraper.latest}` : '';
+      if (noticeKey && ctx.store.getKv('update_notified') !== noticeKey) {
+        ctx.store.setKv('update_notified', noticeKey);
+        const body = info.available
+          ? `גרסת CashWatch ${info.latest} זמינה. היכנס להגדרות ← עדכונים כדי לעדכן.`
+          : `נמצאה גרסת גירוד ${info.scraper?.latest}. GitHub בודק תאימות; עדכון יופיע לאחר שהבדיקות יעברו.`;
+        void import('./notify/desktop.ts').then((m) => m.sendDesktopNotification('CashWatch: יש עדכון לבדיקה', body)).catch(() => {});
       }
     } catch { /* לא קריטי */ }
   };

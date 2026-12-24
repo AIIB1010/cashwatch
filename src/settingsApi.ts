@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { isRunning, type AppContext } from './app.ts';
 import { PROVIDERS, providerById } from './providers.ts';
 import { buildChannel, buildAlertMessage, dispatchWithWhatsAppDailyCap, type ChannelType } from './notify/channels.ts';
+import { currentFailureScreenshot } from './scrape/failureScreenshot.ts';
 import { addDays, todayIn } from './engine/dates.ts';
 import { detectAndFile } from './patterns.ts';
 import { deleteLegacySecretsFile, legacySecretsPath } from './settings.ts';
@@ -111,7 +112,7 @@ export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks
     };
     const src = (kind: 'bank' | 'card', x: { id: string; provider: string; label: string }, extra: object) => ({
       id: x.id, kind, provider: x.provider, label: x.label, ...extra, credentials: credView(x.id, x.provider),
-      status: status.get(x.id) ? { ...status.get(x.id)!, lastError: status.get(x.id)!.lastError ? withHint(status.get(x.id)!.lastError!) : null } : null, hasProfile: fs.existsSync(profileDir(x.id)),
+      status: status.get(x.id) ? { ...status.get(x.id)!, lastError: status.get(x.id)!.lastError ? withHint(status.get(x.id)!.lastError!) : null, failureScreenshotAvailable: !!currentFailureScreenshot(ctx.dataDir, x.id, status.get(x.id)!) } : null, hasProfile: fs.existsSync(profileDir(x.id)),
     });
     const n = c.notifications;
     return {
@@ -224,21 +225,9 @@ export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks
     const id = String(req.params.id);
     if (!/^[a-zA-Z0-9_-]+$/.test(id)) return fail(res, 400, 'מזהה לא תקין');
     const status = ctx.store.listSourceStatus().find((x) => x.sourceId === id);
-    const failedAt = status?.lastAttemptAt ? Date.parse(status.lastAttemptAt) : NaN;
-    if (!status?.lastError || !Number.isFinite(failedAt) || (status.lastSuccessAt && status.lastSuccessAt >= status.lastAttemptAt!)) {
-      return fail(res, 404, 'אין ניסיון כושל עדכני עם צילום מסך');
-    }
-    const dir = path.resolve(ctx.dataDir, 'failures');
-    let newest: { file: string; t: number } | null = null;
-    try {
-      for (const f of fs.readdirSync(dir)) {
-        if (!f.startsWith(`${id}-`) || !f.endsWith('.png')) continue;
-        const t = fs.statSync(path.join(dir, f)).mtimeMs;
-        if (!newest || t > newest.t) newest = { file: f, t };
-      }
-    } catch { /* אין תיקייה */ }
-    if (!newest || newest.t < failedAt - 2000) return fail(res, 404, 'אין צילום מסך מהניסיון הכושל האחרון');
-    res.sendFile(path.join(dir, newest.file));
+    const screenshot = currentFailureScreenshot(ctx.dataDir, id, status);
+    if (!screenshot) return res.status(404).type('text/plain').send('אין צילום מסך מהניסיון האחרון. הכשל התרחש אחרי הגירוד, או שהדפדפן נסגר לפני שהצליח לשמור צילום.');
+    res.sendFile(screenshot);
   });
 
   // ---------- בדיקת חיבור וכניסה ראשונה (משימות רקע) ----------

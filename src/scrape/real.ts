@@ -1,7 +1,8 @@
-import { effectiveAmount } from './amounts.ts';
+import { effectiveAmount, effectiveBankAmount } from './amounts.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { applyLibraryPatches } from './patches.ts';
+import { closeBrowser } from './browserLifecycle.ts';
 import { interactiveLogin } from './interactive.ts';
 import { clearProfileLocks, LOGIN_URLS, pruneProfileCaches, resolveBrowserPath } from './profile.ts';
 import { localDate } from '../engine/dates.ts';
@@ -32,10 +33,11 @@ export class RealScrapeProvider implements ScrapeProvider {
     // מפעילים את הדפדפן בעצמנו, כדי שנוכל לסגור אותו בכוח כשניסיון נתקע (אחרת נשאר חלון פתוח על הפרופיל)
     const puppeteer = (await import('puppeteer')).default;
     const browser = await puppeteer.launch({ headless: process.env.CASHWATCH_SHOW_BROWSER !== '1', executablePath, args, timeout: Math.min(req.timeoutMs, 60_000) });
-    const kill = () => { try { browser.process()?.kill('SIGKILL'); } catch { /* ignore */ } void browser.close().catch(() => {}); };
+    const kill = () => { void closeBrowser(browser); };
     req.signal?.addEventListener('abort', kill, { once: true });
     if (req.signal?.aborted) kill();
 
+    const failureScreenshotPath = path.join(req.failureScreenshotDir, `${req.sourceId}-${Date.now()}.png`);
     const scraper = lib.createScraper({
       companyId: company as never,
       startDate: req.startDate,
@@ -47,7 +49,7 @@ export class RealScrapeProvider implements ScrapeProvider {
       defaultTimeout: req.timeoutMs,
       navigationRetryCount: 1,
       optInFeatures: req.provider === 'mizrahi' ? ['mizrahi:compositeTransactionIdentifier'] : undefined,
-      storeFailureScreenShotPath: path.join(req.failureScreenshotDir, `${req.sourceId}-${Date.now()}.png`),
+      storeFailureScreenShotPath: failureScreenshotPath,
     } as never);
 
     const creds = { ...req.credentials } as Record<string, unknown>;
@@ -56,6 +58,7 @@ export class RealScrapeProvider implements ScrapeProvider {
     let result;
     let failureUrl: string | undefined;
     let needsUserVerification = false;
+    let invalidAmountCount = 0;
     try {
       result = await scraper.scrape(creds as never);
       if (!result.success) {
@@ -70,10 +73,18 @@ export class RealScrapeProvider implements ScrapeProvider {
             if (/(captcha|recaptcha|hcaptcha|i['’]?m not a robot|אני\s+לא\s+רובוט|אימות\s+אנושי|verify you are human|security check)/i.test(text)) needsUserVerification = true;
           } catch { /* הדף נסגר תוך כדי הכשל */ }
         }
+      } else {
+        const amountFor = (t: { chargedAmount?: number; originalAmount?: number; originalCurrency?: string; chargedCurrency?: string }) =>
+          req.kind === 'card' ? effectiveAmount(t) : effectiveBankAmount(t);
+        invalidAmountCount = (result.accounts ?? []).reduce((n, a) => n + a.txns.filter((t) => !Number.isFinite(amountFor(t))).length, 0);
+        if (invalidAmountCount) {
+          const pages = await browser.pages();
+          await pages[0]?.screenshot({ path: failureScreenshotPath, fullPage: true }).catch(() => {});
+        }
       }
     } finally {
       req.signal?.removeEventListener('abort', kill);
-      await browser.close().catch(() => {});
+      await closeBrowser(browser);
       try { pruneProfileCaches(req.profileDir); } catch { /* לא קריטי */ }
     }
     if (!result.success) {
@@ -92,6 +103,9 @@ export class RealScrapeProvider implements ScrapeProvider {
       }
       return { ok: false, errorType: String(result.errorType ?? 'GENERIC'), errorMessage: result.errorMessage ?? 'שגיאה לא ידועה', failureUrl, needsUserVerification };
     }
+    if (invalidAmountCount) {
+      return { ok: false, errorType: 'INVALID_DATA', errorMessage: `האתר החזיר ${invalidAmountCount} תנועות בלי סכום תקין. הנתונים הקודמים נשמרו.` };
+    }
     // בנק שלא החזיר יתרה: שומרים "מועמדים" (שם שדה + ערך) שהמשתמש יוכל לבחור מהם. בלי ערכים אחרים של החשבון.
     for (const a of result.accounts ?? []) {
       const info = (a as { cashwatchBalanceInfo?: unknown }).cashwatchBalanceInfo;
@@ -109,12 +123,12 @@ export class RealScrapeProvider implements ScrapeProvider {
       accountNumber: String(a.accountNumber),
       balance: verifiedBalance(a),
       txns: a.txns.map((t) => {
-        const amount = req.kind === 'card' ? effectiveAmount(t) : (Number.isFinite(t.chargedAmount) && t.chargedAmount !== 0 ? t.chargedAmount : t.originalAmount);
+        const amount = req.kind === 'card' ? effectiveAmount(t) : effectiveBankAmount(t);
         return {
           accountRef: req.kind === 'card' ? String(a.accountNumber).replace(/\D/g, '').slice(-4) : String(a.accountNumber),
           date: localDate(t.date, req.timeZone),
           processedDate: localDate(t.processedDate || t.date, req.timeZone),
-          amount: Number(amount),
+          amount: amount!,
           description: String(t.description ?? ''),
           memo: String(t.memo ?? ''),
           status: t.status === 'pending' ? 'pending' : 'completed',

@@ -1,0 +1,121 @@
+name: watch-scraper
+
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: watch-scraper
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: windows-latest
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.x'
+          check-latest: true
+
+      - name: בדיקת גרסת הגירוד האחרונה
+        id: check
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $package = Get-Content package.json | ConvertFrom-Json
+          $appVersion = [string]$package.version
+          $current = [version]$package.dependencies.'israeli-bank-scrapers'
+          $latest = [version](Invoke-RestMethod 'https://registry.npmjs.org/israeli-bank-scrapers/latest').version
+          "current=$current" >> $env:GITHUB_OUTPUT
+          "latest=$latest" >> $env:GITHUB_OUTPUT
+          "app=$appVersion" >> $env:GITHUB_OUTPUT
+          if ($latest -le $current) {
+            'update=false' >> $env:GITHUB_OUTPUT
+            "No scraper update: installed $current, npm latest $latest." >> $env:GITHUB_STEP_SUMMARY
+            $headers = @{ Authorization = "Bearer $env:GITHUB_TOKEN"; Accept = 'application/vnd.github+json' }
+            $releaseUrl = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/tags/v$appVersion"
+            $needsBuild = $false
+            try {
+              $release = Invoke-RestMethod -Uri $releaseUrl -Headers $headers
+              $assets = @($release.assets | ForEach-Object { $_.name })
+              $needsBuild = !(($assets -contains "CashWatch-Setup-$appVersion.exe") -and ($assets -contains "CashWatch-Setup-$appVersion.exe.sha256"))
+            } catch {
+              if ($_.Exception.Response.StatusCode.value__ -eq 404) { $needsBuild = $true } else { throw }
+            }
+            "repair=$($needsBuild.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+            if ($needsBuild) { "The current CashWatch release is missing its installer/checksum; the Windows build will be retried." >> $env:GITHUB_STEP_SUMMARY }
+            exit 0
+          }
+          'update=true' >> $env:GITHUB_OUTPUT
+          'repair=false' >> $env:GITHUB_OUTPUT
+          "New scraper version found: $current → $latest. Installing into a temporary CI checkout." >> $env:GITHUB_STEP_SUMMARY
+
+      - name: עדכון תלות ובניית גרסת CashWatch חדשה
+        if: steps.check.outputs.update == 'true'
+        shell: pwsh
+        run: |
+          npm install --save-exact "israeli-bank-scrapers@${{ steps.check.outputs.latest }}"
+          if ($LASTEXITCODE -ne 0) { throw 'npm install failed' }
+          npm version patch --no-git-tag-version
+          if ($LASTEXITCODE -ne 0) { throw 'CashWatch version bump failed' }
+          npm run typecheck
+          if ($LASTEXITCODE -ne 0) { throw 'Typecheck failed; scraper update was not released' }
+          npm test
+          if ($LASTEXITCODE -ne 0) { throw 'Tests failed; scraper update was not released' }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed; scraper update was not released' }
+
+      - name: יצירת commit ותג לגרסה שעברה בדיקות
+        if: steps.check.outputs.update == 'true'
+        id: tag
+        shell: pwsh
+        run: |
+          $package = Get-Content package.json | ConvertFrom-Json
+          $appVersion = [string]$package.version
+          $scraperVersion = [string]$package.dependencies.'israeli-bank-scrapers'
+          "app=$appVersion" >> $env:GITHUB_OUTPUT
+          "scraper=$scraperVersion" >> $env:GITHUB_OUTPUT
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add package.json package-lock.json
+          git commit -m "chore: update israeli-bank-scrapers to $scraperVersion"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not commit the tested dependency update' }
+          git push origin HEAD:main
+          if ($LASTEXITCODE -ne 0) { throw 'Could not push the tested dependency update' }
+          $tag = "v$appVersion"
+          git tag $tag
+          if ($LASTEXITCODE -ne 0) { throw 'Could not create the CashWatch release tag' }
+          git push origin $tag
+          if ($LASTEXITCODE -ne 0) { throw 'Could not push the CashWatch release tag' }
+          "Created $tag with scraper version $scraperVersion after all tests passed." >> $env:GITHUB_STEP_SUMMARY
+
+      - name: הפעלת בניית Windows והעלאת Release
+        if: steps.check.outputs.update == 'true' || steps.check.outputs.repair == 'true'
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $version = '${{ steps.tag.outputs.app }}'
+          if (-not $version) { $version = '${{ steps.check.outputs.app }}' }
+          $tag = "v$version"
+          $headers = @{
+            Authorization = "Bearer $env:GITHUB_TOKEN"
+            Accept = 'application/vnd.github+json'
+            'X-GitHub-Api-Version' = '2022-11-28'
+          }
+          $body = @{ ref = $tag } | ConvertTo-Json
+          Invoke-RestMethod -Method Post `
+            -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/workflows/build-windows.yml/dispatches" `
+            -Headers $headers -ContentType 'application/json' -Body $body | Out-Null
+          "Started Windows installer build for $tag; users will see it after that workflow publishes the tested installer." >> $env:GITHUB_STEP_SUMMARY

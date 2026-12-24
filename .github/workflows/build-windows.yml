@@ -46,8 +46,11 @@ jobs:
         id: ver
         shell: pwsh
         run: |
-          $v = (Get-Content package.json | ConvertFrom-Json).version
+          $package = Get-Content package.json | ConvertFrom-Json
+          $v = $package.version
+          $scraper = $package.dependencies.'israeli-bank-scrapers'
           "version=$v" >> $env:GITHUB_OUTPUT
+          "scraper=$scraper" >> $env:GITHUB_OUTPUT
       - name: checksum
         shell: pwsh
         run: |
@@ -68,6 +71,10 @@ jobs:
           tag_name: v${{ steps.ver.outputs.version }}
           name: CashWatch ${{ steps.ver.outputs.version }}
           draft: false
+          body: |
+            CashWatch-Scraper-Version: ${{ steps.ver.outputs.scraper }}
+
+            העדכון כולל חבילת CashWatch מלאה וספריית גירוד שעברה את בדיקות הפרויקט ואת בדיקת חבילת Windows.
           files: |
             build/CashWatch-Setup-*.exe
             build/CashWatch-Setup-*.exe.sha256

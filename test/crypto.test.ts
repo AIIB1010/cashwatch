@@ -92,6 +92,14 @@ test('כרטיס: דמי כרטיס עם פטור (חיוב 0 בשקלים) לא
   assert.equal(effectiveAmount({ chargedAmount: NaN, originalAmount: -77 }), -77);
 });
 
+test('בנק: סכום תקין לא הופך ל-NaN; שורה בלי שום סכום מזוהה לפני שמירה', async () => {
+  const { effectiveBankAmount } = await import('../src/scrape/amounts.ts');
+  assert.equal(effectiveBankAmount({ chargedAmount: -12 }), -12);
+  assert.equal(effectiveBankAmount({ chargedAmount: 0, originalAmount: -12 }), -12);
+  assert.equal(effectiveBankAmount({ chargedAmount: 0 }), 0);
+  assert.equal(effectiveBankAmount({ chargedAmount: Number.NaN, originalAmount: undefined }), undefined);
+});
+
 test('נעילה בסיסמה: עטיפה/פענוח, סיסמה שגויה נדחית, ובפתיחה מחדש המערכת נעולה עד unlock', async () => {
   const { wrapWithPassphrase, unwrapWithPassphrase } = await import('../src/crypto.ts');
   const key = Buffer.alloc(32, 9);

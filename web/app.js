@@ -73,7 +73,8 @@ function alertCard(a) {
   return h('div', { class: `alert ${a.severity}` }, h('div', { class: 'alert-ico' }, a.severity === 'info' ? 'i' : '!'),
     h('div', { class: 'alert-body' }, h('b', {}, a.title), h('div', { class: 'small' }, first),
       rest.length ? h('details', {}, h('summary', {}, 'פרטים'), h('pre', {}, rest.join('\n'))) : null,
-      a.key.startsWith('scrape-failed:') ? h('a', { class: 'small', href: `/api/failures/${a.key.split(':')[1]}`, target: '_blank', rel: 'noopener' }, 'צילום מסך של הכישלון ↗') : null));
+      a.key.startsWith('scrape-failed:') && state?.sources?.find((s) => s.id === a.key.slice('scrape-failed:'.length))?.failureScreenshotAvailable
+        ? h('a', { class: 'small', href: `/api/failures/${a.key.split(':')[1]}`, target: '_blank', rel: 'noopener' }, 'צילום מסך של הכישלון ↗') : null));
 }
 
 function openAlerts() {

@@ -74,7 +74,7 @@ function sourceRow(src, bankLabel) {
         h('div', {}, h('b', {}, src.label), h('span', { class: 'muted small' }, ` · ${providerName(src.provider)}`),
           src.kind === 'card' ? h('span', { class: 'muted small' }, ` · יורד מ: ${bankLabel.get(src.fundingAccount) ?? '—'}`) : null),
         h('div', {}, status, ' ', src.hasProfile ? tag('neutral', 'מכשיר נשמר') : null,
-          failed ? h('a', { class: 'small', style: 'margin-inline-start:8px', href: `/api/failures/${src.id}`, target: '_blank', rel: 'noopener' }, 'צילום מסך של הכישלון ↗') : null))),
+          src.status?.failureScreenshotAvailable ? h('a', { class: 'small', style: 'margin-inline-start:8px', href: `/api/failures/${src.id}`, target: '_blank', rel: 'noopener' }, 'צילום מסך של הכישלון ↗') : null))),
     h('div', { class: 'src-actions' },
       h('button', { class: 'btn', onclick: () => startJob(src, 'test') }, 'בדוק חיבור'),
       h('button', { class: 'btn' + (failed || !src.hasProfile ? ' primary' : ''), title: failed ? 'פותח את דף הכשל האחרון באותו פרופיל כדי להשלים אימות או כניסה' : 'פותח חלון דפדפן במחשב הזה כדי להתחבר פעם אחת (כולל קוד אימות), והבנק זוכר את המכשיר', onclick: () => startJob(src, 'browser-login') }, failed ? 'פתח אימות/דף כשל' : 'כניסה ראשונה'),
@@ -334,6 +334,7 @@ function updatesSection() {
   const box = h('section', { class: 'card' }, h('h3', {}, 'עדכונים'), h('p', { class: 'muted small' }, 'טוען…'));
   const render = (u) => {
     const info = u.info;
+    const scraper = info?.scraper;
     const msg = h('span', { class: 'small' });
     const say = (ok, t) => { msg.className = ok ? 'small ok' : 'small err'; msg.textContent = t; };
     const check = h('button', { class: 'btn', onclick: async () => { say(true, 'בודק…'); try { render(await api('/api/update/check', { method: 'POST', body: '{}' })); } catch (e) { say(false, e.message); } } }, 'בדוק עכשיו');
@@ -353,6 +354,13 @@ function updatesSection() {
     } }, `עדכן ל-${info?.latest ?? ''}`);
     box.replaceChildren(h('h3', {}, 'עדכונים'),
       h('p', { class: 'small' }, `הגרסה שלך: ${u.current}`, info?.checkedAt ? h('span', { class: 'muted' }, ` · נבדק ${ago(info.checkedAt)}`) : null),
+      scraper?.available && scraper.latest === info?.scraperBundledVersion
+        ? h('p', { class: 'small ok' }, `✅ ספריית הגירוד ${scraper.latest} עברה בדיקות ונכללה בעדכון CashWatch ${info.latest}. לחיצה על "עדכן" תתקין את החבילה המלאה.`)
+        : scraper?.available
+          ? h('p', { class: 'small muted' }, `נמצאה ספריית גירוד חדשה (${scraper.latest}). GitHub בודק אותה אוטומטית; היא תופיע לעדכון כאן רק אחרי שהבדיקות יעברו.`)
+          : scraper?.error
+            ? h('p', { class: 'small muted' }, `בדיקת ספריית הגירוד לא הצליחה: ${scraper.error}`)
+            : scraper?.current ? h('p', { class: 'small muted' }, `ספריית הגירוד: ${scraper.current} · ${scraper.latest ? 'עדכנית' : 'לא נבדקה'}`) : null,
       info?.available
         ? h('div', { class: 'alert warn', style: 'flex-direction:column;align-items:flex-start' },
             h('b', {}, `גרסה ${info.latest} זמינה`),

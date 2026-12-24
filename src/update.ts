@@ -17,6 +17,10 @@ export interface UpdateInfo {
   available: boolean;
   releaseUrl?: string;
   notes?: string;
+  /** גרסת ספריית הגירוד שנכללה בבניית ה-Release (לצורך בדיקת תאימות). */
+  scraperBundledVersion?: string;
+  /** השוואת גרסת הספרייה המותקנת מול תג latest ב-npm. */
+  scraper?: { current: string; latest: string | null; available: boolean; checkedAt: string; error?: string };
   assetUrl?: string;
   sha256Url?: string;
   checkedAt: string;
@@ -41,9 +45,20 @@ export function compareVersions(a: string, b: string): number {
 }
 
 /** מטמון בדיקה עשוי להישאר אחרי שהמתקין החליף גרסה; תמיד מחשבים זמינות מחדש מול הגרסה שרצה עכשיו. */
-export function updateForVersion(info: UpdateInfo | null, current: string): UpdateInfo | null {
+export function updateForVersion(info: UpdateInfo | null, current: string, currentScraper?: string): UpdateInfo | null {
   if (!info) return null;
-  return { ...info, current, available: !!info.latest && compareVersions(info.latest, current) > 0 };
+  const scraper = info.scraper && currentScraper
+    ? { ...info.scraper, current: currentScraper, available: !!info.scraper.latest && compareVersions(info.scraper.latest, currentScraper) > 0 }
+    : info.scraper;
+  return { ...info, current, available: !!info.latest && compareVersions(info.latest, current) > 0, scraper };
+}
+
+/** גרסת ספריית הגירוד מתוך חבילת התוכנה המותקנת. */
+export function installedScraperVersion(root = projectRootDir()): string | null {
+  try {
+    const p = JSON.parse(fs.readFileSync(path.join(root, 'node_modules', 'israeli-bank-scrapers', 'package.json'), 'utf8')) as { version?: unknown };
+    return typeof p.version === 'string' && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(p.version) ? p.version : null;
+  } catch { return null; }
 }
 
 /** שומר את תוצאת בדיקת העדכון במסד הנתונים. */
@@ -152,7 +167,8 @@ export async function checkForUpdate(
       latest,
       available: compareVersions(latest, current) > 0,
       releaseUrl: j.html_url,
-      notes: (j.body ?? '').slice(0, 2000),
+      notes: (j.body ?? '').replace(/CashWatch-Scraper-Version:\s*\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/i, '').trim().slice(0, 2000) || undefined,
+      scraperBundledVersion: (j.body ?? '').match(/CashWatch-Scraper-Version:\s*(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/i)?.[1],
       assetUrl: exe && ALLOWED_HOSTS.test(exe.browser_download_url)
         ? exe.browser_download_url
         : undefined,
@@ -165,6 +181,25 @@ export async function checkForUpdate(
       ...base,
       error: e instanceof Error ? e.message : String(e),
     };
+  }
+}
+
+/** בודק את תג latest הציבורי של ספריית הגירוד. עדכון יותקן רק דרך Release מלא של CashWatch שעבר CI. */
+export async function checkScraperVersion(
+  current: string,
+  fetchFn: FetchFn = fetch as unknown as FetchFn,
+  now = new Date(),
+): Promise<NonNullable<UpdateInfo['scraper']>> {
+  const base = { current, latest: null, available: false, checkedAt: now.toISOString() } as const;
+  try {
+    const res = await fetchFn('https://registry.npmjs.org/israeli-bank-scrapers/latest', { signal: AbortSignal.timeout(15_000) });
+    if (!res.ok) return { ...base, error: `npm החזיר ${res.status}` };
+    const body = await res.json() as { version?: unknown };
+    const latest = typeof body.version === 'string' ? body.version : '';
+    if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(latest)) return { ...base, error: 'npm החזיר מספר גרסה לא תקין' };
+    return { ...base, latest, available: compareVersions(latest, current) > 0 };
+  } catch (e) {
+    return { ...base, error: e instanceof Error ? e.message : String(e) };
   }
 }
 

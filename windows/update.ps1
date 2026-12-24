@@ -83,8 +83,9 @@ try {
     } else {
         foreach ($window in $appWindows) {
             Log "Closing old CashWatch browser process tree: $($window.Name), PID=$($window.ProcessId)"
-            & taskkill.exe /PID $window.ProcessId /T /F 2>$null | Out-Null
-            Log "taskkill exit code for PID $($window.ProcessId): $LASTEXITCODE"
+            $killer = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\taskkill.exe') `
+                -ArgumentList "/PID $($window.ProcessId) /T /F" -WindowStyle Hidden -Wait -PassThru
+            if ($killer.ExitCode -ne 0) { Log "taskkill returned $($killer.ExitCode) for PID $($window.ProcessId); continuing because the window may already have closed." }
         }
     }
 

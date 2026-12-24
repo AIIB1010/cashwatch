@@ -156,7 +156,9 @@ test('צילום מסך של כישלון: מוגש לפי מקור (האחרו�
   assert.equal((await fetch(`${base}/api/failures/none-1`)).status, 404);
   store.markAttempt('mizrahi-1', new Date(Date.now() + 10_000).toISOString());
   store.markFailure('mizrahi-1', new Date(Date.now() + 10_000).toISOString(), 'NETWORK: newest attempt', 1);
-  assert.equal((await fetch(`${base}/api/failures/mizrahi-1`)).status, 404, 'צילום ישן לא מוצג עבור ניסיון חדש');
+  const missing = await fetch(`${base}/api/failures/mizrahi-1`);
+  assert.equal(missing.status, 404, 'צילום ישן לא מוצג עבור ניסיון חדש');
+  assert.match(missing.headers.get('content-type') ?? '', /text\/plain/);
   assert.equal((await fetch(`${base}/api/failures/..%2F..%2Fetc`)).status, 400);
   server.close(); store.close();
 });

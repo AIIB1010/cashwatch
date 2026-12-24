@@ -11,3 +11,11 @@ export function effectiveAmount(t: { chargedAmount?: number; originalAmount?: nu
   if (Number.isFinite(charged) && (t.originalCurrency ?? 'ILS') === 'ILS') return 0; // פטור/חיוב אפס בשקלים
   return Number.isFinite(original) ? original : 0;
 }
+
+/** סכום בנק: מעדיפים chargedAmount לא אפס, אחריו originalAmount, ואפס מפורש נשאר אפס. */
+export function effectiveBankAmount(t: { chargedAmount?: number; originalAmount?: number }): number | undefined {
+  if (typeof t.chargedAmount === 'number' && Number.isFinite(t.chargedAmount) && t.chargedAmount !== 0) return t.chargedAmount;
+  if (typeof t.originalAmount === 'number' && Number.isFinite(t.originalAmount)) return t.originalAmount;
+  if (t.chargedAmount === 0) return 0;
+  return undefined;
+}

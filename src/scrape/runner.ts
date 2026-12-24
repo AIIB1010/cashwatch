@@ -197,8 +197,10 @@ async function scrapeAllLocked(deps: RunnerDeps): Promise<SourceResult[]> {
       deps.progress?.({ sourceId: src.id, label: src.label, state: 'done', message: `${txnCount} תנועות` });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      store.markFailure(src.id, nowIso, msg, dur);
-      results.push({ sourceId: src.id, ok: false, attempts, error: msg, durationMs: dur });
+      const error = `DATA_STORE: ${msg}`;
+      store.logAttempt(src.id, nowIso, false, 'DATA_STORE', dur);
+      store.markFailure(src.id, nowIso, error, dur);
+      results.push({ sourceId: src.id, ok: false, attempts, error, durationMs: dur });
     }
   }
   return results;
