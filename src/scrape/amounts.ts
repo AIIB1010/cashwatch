@@ -12,10 +12,21 @@ export function effectiveAmount(t: { chargedAmount?: number; originalAmount?: nu
   return Number.isFinite(original) ? original : 0;
 }
 
+function finiteAmount(value: unknown): number | undefined {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
+  if (typeof value === 'string' && value.trim()) {
+    const amount = Number(value.replaceAll(',', '').trim());
+    return Number.isFinite(amount) ? amount : undefined;
+  }
+  return undefined;
+}
+
 /** סכום בנק: מעדיפים chargedAmount לא אפס, אחריו originalAmount, ואפס מפורש נשאר אפס. */
-export function effectiveBankAmount(t: { chargedAmount?: number; originalAmount?: number }): number | undefined {
-  if (typeof t.chargedAmount === 'number' && Number.isFinite(t.chargedAmount) && t.chargedAmount !== 0) return t.chargedAmount;
-  if (typeof t.originalAmount === 'number' && Number.isFinite(t.originalAmount)) return t.originalAmount;
-  if (t.chargedAmount === 0) return 0;
+export function effectiveBankAmount(t: { chargedAmount?: number | string; originalAmount?: number | string }): number | undefined {
+  const charged = finiteAmount(t.chargedAmount);
+  const original = finiteAmount(t.originalAmount);
+  if (charged !== undefined && charged !== 0) return charged;
+  if (original !== undefined) return original;
+  if (charged === 0) return 0;
   return undefined;
 }

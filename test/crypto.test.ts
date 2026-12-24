@@ -98,6 +98,8 @@ test('בנק: סכום תקין לא הופך ל-NaN; שורה בלי שום ס�
   assert.equal(effectiveBankAmount({ chargedAmount: 0, originalAmount: -12 }), -12);
   assert.equal(effectiveBankAmount({ chargedAmount: 0 }), 0);
   assert.equal(effectiveBankAmount({ chargedAmount: Number.NaN, originalAmount: undefined }), undefined);
+  assert.equal(effectiveBankAmount({ chargedAmount: '-1,234.50' }), -1234.5);
+  assert.equal(effectiveBankAmount({ chargedAmount: '', originalAmount: '22.40' }), 22.4);
 });
 
 test('נעילה בסיסמה: עטיפה/פענוח, סיסמה שגויה נדחית, ובפתיחה מחדש המערכת נעולה עד unlock', async () => {

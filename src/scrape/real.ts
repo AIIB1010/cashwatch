@@ -38,6 +38,7 @@ export class RealScrapeProvider implements ScrapeProvider {
     if (req.signal?.aborted) kill();
 
     const failureScreenshotPath = path.join(req.failureScreenshotDir, `${req.sourceId}-${Date.now()}.png`);
+    let screenshotBeforePageClose: Buffer | undefined;
     const scraper = lib.createScraper({
       companyId: company as never,
       startDate: req.startDate,
@@ -50,6 +51,14 @@ export class RealScrapeProvider implements ScrapeProvider {
       navigationRetryCount: 1,
       optInFeatures: req.provider === 'mizrahi' ? ['mizrahi:compositeTransactionIdentifier'] : undefined,
       storeFailureScreenShotPath: failureScreenshotPath,
+      skipCloseBrowser: true,
+      preparePage: async (page: import('puppeteer').Page) => {
+        const closePage = page.close.bind(page);
+        page.close = async (options) => {
+          try { screenshotBeforePageClose = Buffer.from(await page.screenshot({ type: 'png' })); } catch { /* הדף אולי כבר נסגר */ }
+          return closePage(options);
+        };
+      },
     } as never);
 
     const creds = { ...req.credentials } as Record<string, unknown>;
@@ -78,8 +87,9 @@ export class RealScrapeProvider implements ScrapeProvider {
           req.kind === 'card' ? effectiveAmount(t) : effectiveBankAmount(t);
         invalidAmountCount = (result.accounts ?? []).reduce((n, a) => n + a.txns.filter((t) => !Number.isFinite(amountFor(t))).length, 0);
         if (invalidAmountCount) {
+          if (screenshotBeforePageClose) fs.writeFileSync(failureScreenshotPath, screenshotBeforePageClose);
           const pages = await browser.pages();
-          await pages[0]?.screenshot({ path: failureScreenshotPath, fullPage: true }).catch(() => {});
+          if (!screenshotBeforePageClose) await pages[0]?.screenshot({ path: failureScreenshotPath, fullPage: true }).catch(() => {});
         }
       }
     } finally {
