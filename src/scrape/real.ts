@@ -59,7 +59,6 @@ export class RealScrapeProvider implements ScrapeProvider {
             if (image.length > 5_000) screenshotBeforePageClose = image;
           } catch { /* הדף אולי כבר נסגר */ }
         };
-        page.on('load', () => { void capturePage(); });
         const closePage = page.close.bind(page);
         page.close = async (options) => {
           await capturePage();
@@ -103,14 +102,24 @@ export class RealScrapeProvider implements ScrapeProvider {
               .filter(({ t }) => !Number.isFinite(amountFor(t)))
               .map(({ t, index }) => {
                 const raw = (t as typeof t & { rawTransaction?: unknown }).rawTransaction;
-                const rows = (Array.isArray(raw) ? raw : [raw]).filter((row): row is Record<string, unknown> => !!row && typeof row === 'object');
+                const amountFields: Array<{ key: string; type: string; value: string | number | null }> = [];
+                const visitRaw = (value: unknown, prefix = '', depth = 0) => {
+                  if (!value || typeof value !== 'object' || depth > 5) return;
+                  if (Array.isArray(value)) { value.forEach((child, i) => visitRaw(child, `${prefix}[${i}]`, depth + 1)); return; }
+                  for (const [key, child] of Object.entries(value)) {
+                    const fullKey = prefix ? `${prefix}.${key}` : key;
+                    if (/amount|sum|schum/i.test(key)) amountFields.push({ key: fullKey, type: typeof child, value: typeof child === 'number' || typeof child === 'string' ? child : null });
+                    if (child && typeof child === 'object') visitRaw(child, fullKey, depth + 1);
+                  }
+                };
+                visitRaw(raw);
                 return {
                   index,
                   chargedAmountType: typeof t.chargedAmount,
+                  chargedAmount: typeof t.chargedAmount === 'number' && Number.isNaN(t.chargedAmount) ? 'NaN' : t.chargedAmount ?? null,
                   originalAmountType: typeof t.originalAmount,
-                  amountFields: rows.flatMap((row) => Object.entries(row)
-                    .filter(([key]) => /amount|sum|schum/i.test(key))
-                    .map(([key, value]) => ({ key, type: typeof value, value: typeof value === 'string' || typeof value === 'number' ? value : null }))),
+                  originalAmount: typeof t.originalAmount === 'number' && Number.isNaN(t.originalAmount) ? 'NaN' : t.originalAmount ?? null,
+                  amountFields,
                 };
               });
             try { fs.writeFileSync(path.join(path.dirname(path.dirname(req.profileDir)), `debug-${req.sourceId}-invalid-amount.json`), JSON.stringify(invalid, null, 2)); } catch { /* אבחון לא צריך לעצור איסוף */ }
