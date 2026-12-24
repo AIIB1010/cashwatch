@@ -117,7 +117,7 @@ PATCHES.push(
   id: 'mizrahi-debug',
   file: 'lib/scrapers/mizrahi.js',
   from: 'const relevantRows = response.body.table.rows.filter(row => row.RecTypeSpecified);',
-  to: 'const relevantRows = response.body.table.rows.filter(row => row.RecTypeSpecified); try { globalThis.__cashwatchMizrahiFields = { fields: Object.keys(response.body.fields || {}), row: Object.keys(response.body.table.rows[0] || {}) }; } catch (e) {} /* cashwatch-patch:mizrahi-debug */',
+  to: 'const relevantRows = response.body.table.rows.filter(row => row.RecTypeSpecified); try { globalThis.__cashwatchMizrahiFields = { fields: Object.keys(response.body.fields || {}), row: Object.keys(response.body.table.rows[0] || {}) }; globalThis.__cashwatchMizrahiInvalidAmountRows = relevantRows.map((row, index) => ({ row, index })).filter(({ row }) => { const v = row.MC02SchumEZ; return !((typeof v === "number" || (typeof v === "string" && v.trim())) && Number.isFinite(Number(typeof v === "string" ? v.replaceAll(",", "") : v))); }).map(({ row, index }) => ({ index, amountFields: Object.fromEntries(Object.entries(row).filter(([key]) => /amount|sum|schum/i.test(key))) })); } catch (e) {} /* cashwatch-patch:mizrahi-debug */',
   note: 'מזרחי: שמירת שמות שדות לאבחון יתרה',
   },
 );

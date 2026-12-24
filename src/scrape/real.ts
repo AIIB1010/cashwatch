@@ -71,6 +71,7 @@ export class RealScrapeProvider implements ScrapeProvider {
     const creds = { ...req.credentials } as Record<string, unknown>;
     // One Zero: אימות דו-שלבי בעזרת טוקן ארוך-טווח (otpLongTermToken) – נוצר פעם אחת ב-otp-setup
     (globalThis as { __cashwatchLoggedOut?: boolean }).__cashwatchLoggedOut = false;
+    if (req.provider === 'mizrahi') (globalThis as { __cashwatchMizrahiInvalidAmountRows?: unknown[] }).__cashwatchMizrahiInvalidAmountRows = undefined;
     let result;
     let failureUrl: string | undefined;
     let needsUserVerification = false;
@@ -122,7 +123,8 @@ export class RealScrapeProvider implements ScrapeProvider {
                   amountFields,
                 };
               });
-            try { fs.writeFileSync(path.join(path.dirname(path.dirname(req.profileDir)), `debug-${req.sourceId}-invalid-amount.json`), JSON.stringify(invalid, null, 2)); } catch { /* אבחון לא צריך לעצור איסוף */ }
+            const bankRows = (globalThis as { __cashwatchMizrahiInvalidAmountRows?: unknown[] }).__cashwatchMizrahiInvalidAmountRows ?? [];
+            try { fs.writeFileSync(path.join(path.dirname(path.dirname(req.profileDir)), `debug-${req.sourceId}-invalid-amount.json`), JSON.stringify({ transactions: invalid, bankRows }, null, 2)); } catch { /* אבחון לא צריך לעצור איסוף */ }
           }
         }
       }
