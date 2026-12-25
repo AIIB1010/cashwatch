@@ -65,6 +65,15 @@ export const PATCHES: Patch[] = [
 
 PATCHES.push(
   {
+    // הספרייה קוראת את עמודת ההכנסה של תנועות ממתינות, אך משליכה אותה במיפוי הסופי.
+    // משמרים אותה כדי ש-effectiveBankAmount יוכל להשתמש בה כשהעמודה הרגילה ריקה/NaN.
+    id: 'mizrahi-pending-income',
+    file: 'lib/scrapers/mizrahi.js',
+    from: '.map(({\n    date,\n    description,\n    amount\n  }) => ({\n    type: _transactions.TransactionTypes.Normal,\n    date,\n    processedDate: date,\n    originalAmount: amount,\n    originalCurrency: _constants.SHEKEL_CURRENCY,\n    chargedAmount: amount,\n    description,\n    status: _transactions.TransactionStatuses.Pending\n  }));',
+    to: '.map(({\n    date,\n    description,\n    amount,\n    incomeAmountStr\n  }) => ({\n    type: _transactions.TransactionTypes.Normal,\n    date,\n    processedDate: date,\n    originalAmount: amount,\n    originalCurrency: _constants.SHEKEL_CURRENCY,\n    chargedAmount: amount,\n    description,\n    incomeAmountStr,\n    status: _transactions.TransactionStatuses.Pending\n  })); /* cashwatch-patch:mizrahi-pending-income */',
+    note: 'מזרחי: שימור סכום ההכנסה בתנועות ממתינות',
+  },
+  {
     // אחרי לחיצה על "כניסה" הספרייה מחכה 20 שניות בלבד שהדף יתקדם. בנק איטי = כשל, גם בלי שום בעיית אימות.
     id: 'nav-redirect',
     file: 'lib/helpers/navigation.js',

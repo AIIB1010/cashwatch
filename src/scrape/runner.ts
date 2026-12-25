@@ -127,6 +127,7 @@ async function scrapeAllLocked(deps: RunnerDeps): Promise<SourceResult[]> {
     let outcome: ScrapeOutcome = { ok: false, errorType: 'GENERIC', errorMessage: 'לא בוצע ניסיון' };
     let attempts = 0;
     for (let a = 1; a <= maxAttempts; a++) {
+      if (cancelled()) break;
       attempts = a;
       log(`[${src.id}] מושך נתונים (ניסיון ${a}/${maxAttempts})…`);
       deps.progress?.({ sourceId: src.id, label: src.label, state: 'running', message: `מתחבר ומושך נתונים (ניסיון ${a}/${maxAttempts})` });
