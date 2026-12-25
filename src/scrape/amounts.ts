@@ -22,11 +22,13 @@ function finiteAmount(value: unknown): number | undefined {
 }
 
 /** סכום בנק: מעדיפים chargedAmount לא אפס, אחריו originalAmount, ואפס מפורש נשאר אפס. */
-export function effectiveBankAmount(t: { chargedAmount?: number | string; originalAmount?: number | string }): number | undefined {
+export function effectiveBankAmount(t: { chargedAmount?: number | string; originalAmount?: number | string; incomeAmountStr?: string }): number | undefined {
   const charged = finiteAmount(t.chargedAmount);
   const original = finiteAmount(t.originalAmount);
+  const income = finiteAmount(t.incomeAmountStr);
   if (charged !== undefined && charged !== 0) return charged;
   if (original !== undefined) return original;
+  if (income !== undefined) return income;
   if (charged === 0) return 0;
   return undefined;
 }
