@@ -33,12 +33,29 @@ export class RealScrapeProvider implements ScrapeProvider {
     // מפעילים את הדפדפן בעצמנו, כדי שנוכל לסגור אותו בכוח כשניסיון נתקע (אחרת נשאר חלון פתוח על הפרופיל)
     const puppeteer = (await import('puppeteer')).default;
     const browser = await puppeteer.launch({ headless: process.env.CASHWATCH_SHOW_BROWSER !== '1', executablePath, args, timeout: Math.min(req.timeoutMs, 60_000) });
-    const kill = () => { void closeBrowser(browser); };
-    req.signal?.addEventListener('abort', kill, { once: true });
-    if (req.signal?.aborted) kill();
-
     const failureScreenshotPath = path.join(req.failureScreenshotDir, `${req.sourceId}-${Date.now()}.png`);
     let screenshotBeforePageClose: Buffer | undefined;
+    let abortCleanup: Promise<void> | undefined;
+    const kill = () => {
+      // The runner's outer timeout aborts this scraper. Save the live bank page before closing
+      // Chromium so the failure view reflects the actual stuck screen (CAPTCHA, login, or load).
+      abortCleanup ??= (async () => {
+        try {
+          const pages = await browser.pages();
+          const page = pages.find((p) => /^https?:\/\//i.test(p.url())) ?? pages[0];
+          if (page) {
+            const image = await Promise.race([
+              page.screenshot({ type: 'png' }).then((value) => Buffer.from(value)),
+              new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 4_000)),
+            ]);
+            if (image && image.length > 5_000) fs.writeFileSync(failureScreenshotPath, image);
+          }
+        } catch { /* timeout cleanup must continue even if the page cannot be captured */ }
+        await closeBrowser(browser);
+      })();
+    };
+    req.signal?.addEventListener('abort', kill, { once: true });
+    if (req.signal?.aborted) kill();
     const scraper = lib.createScraper({
       companyId: company as never,
       startDate: req.startDate,
@@ -130,7 +147,8 @@ export class RealScrapeProvider implements ScrapeProvider {
       }
     } finally {
       req.signal?.removeEventListener('abort', kill);
-      await closeBrowser(browser);
+      if (abortCleanup) await abortCleanup;
+      else await closeBrowser(browser);
       try { pruneProfileCaches(req.profileDir); } catch { /* לא קריטי */ }
     }
     if (!result.success) {
