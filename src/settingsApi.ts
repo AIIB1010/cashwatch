@@ -13,6 +13,7 @@ import { deleteLegacySecretsFile, legacySecretsPath } from './settings.ts';
 import { createApiToken, hasApiToken, revokeApiToken } from './apiV1.ts';
 import { sendWebhook, validWebhookUrl } from './webhooks.ts';
 import { scrapeAll } from './scrape/runner.ts';
+import { scrapeWithInteractiveRecovery } from './scrape/interactiveRecovery.ts';
 import { withHint } from './scrape/types.ts';
 
 interface Job {
@@ -249,7 +250,7 @@ export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks
     void (async () => {
       try {
         const today = todayIn(c.timezone);
-        const [r] = await scrapeAll({ config: ctx.config, secrets: ctx.secrets, store: ctx.store, provider: ctx.provider, dataDir: ctx.dataDir, today, log: ctx.log, only: [id], attempts: 2, conflictWaitSeconds: 150, retryOnlyConflicts: true, force: true, ignoreGap: true, progress: (e) => { job.message = e.message; } });
+        const [r] = await scrapeWithInteractiveRecovery({ config: ctx.config, secrets: ctx.secrets, store: ctx.store, provider: ctx.provider, dataDir: ctx.dataDir, today, log: ctx.log, only: [id], attempts: 2, conflictWaitSeconds: 150, retryOnlyConflicts: true, force: true, ignoreGap: true, progress: (e) => { job.message = e.message; } });
         if (!r?.ok) {
           job.state = 'error';
           job.error = withHint(r?.error ?? 'שגיאה לא ידועה');
@@ -329,7 +330,16 @@ export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks
     job.message = 'פותח חלון דפדפן…';
     const failedUrl = ctx.store.getKv(`failure_url:${id}`) || undefined;
     void ctx.provider.interactiveLogin({ provider: src.provider, profileDir: profileDir(id), url: failedUrl, onOpen: () => { job.message = failedUrl ? 'נפתח דף הכשל האחרון. השלם את האימות/הכניסה ואז סגור את החלון.' : 'החלון נפתח במחשב. התחבר, ואחרי שנכנסת לחשבון – סגור את החלון.'; } })
-      .then(() => { job.state = 'done'; job.message = 'החלון נסגר. אוסף נתונים עכשיו (אם הבנק עוד רואה התחברות פתוחה, ננסה שוב אחרי כמה דקות).'; })
+      .then(async () => {
+        job.message = 'החלון נסגר. אוסף נתונים בפרופיל המעודכן…';
+        const today = todayIn(ctx.config.timezone);
+        const [result] = await scrapeAll({ config: ctx.config, secrets: ctx.secrets, store: ctx.store, provider: ctx.provider, dataDir: ctx.dataDir, today, log: ctx.log, only: [id], attempts: 1, force: true, ignoreGap: true });
+        if (!result?.ok) throw new Error(withHint(result?.error ?? 'האיסוף נכשל לאחר הכניסה'));
+        const newPatterns = detectAndFile(ctx).length;
+        job.state = 'done';
+        job.result = { collected: true, newPatterns };
+        job.message = `ההתחברות אומתה ונאספו ${result.txnCount ?? 0} תנועות.`;
+      })
       .catch((e: unknown) => { job.state = 'error'; job.error = e instanceof Error ? e.message : String(e); })
       .finally(() => { job.finishedAt = new Date().toISOString(); });
     res.status(202).json({ jobId: job.id });

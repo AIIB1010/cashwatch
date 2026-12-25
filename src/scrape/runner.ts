@@ -151,7 +151,8 @@ async function scrapeAllLocked(deps: RunnerDeps): Promise<SourceResult[]> {
       }
       store.logAttempt(src.id, new Date().toISOString(), outcome.ok, outcome.ok ? null : outcome.errorType, Date.now() - started);
       if (!outcome.ok && outcome.needsUserVerification && outcome.errorType !== 'HUMAN_VERIFICATION_REQUIRED') outcome = { ...outcome, errorType: 'HUMAN_VERIFICATION_REQUIRED' };
-      if (outcome.ok || NO_RETRY_ERRORS.has(outcome.errorType) || (deps.retryOnlyConflicts && outcome.errorType !== 'SESSION_CONFLICT')) break;
+      const mizrahiExpiredSession = !outcome.ok && src.provider === 'mizrahi' && /Login failed with UNKNOWN_ERROR/i.test(outcome.errorMessage);
+      if (outcome.ok || NO_RETRY_ERRORS.has(outcome.errorType) || mizrahiExpiredSession || (deps.retryOnlyConflicts && outcome.errorType !== 'SESSION_CONFLICT')) break;
       log(`[${src.id}] נכשל: ${outcome.errorType} – ${outcome.errorMessage}`);
       const conflict = outcome.errorType === 'SESSION_CONFLICT';
       if (cancelled()) break;

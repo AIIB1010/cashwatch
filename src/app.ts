@@ -5,7 +5,8 @@ import type { Store } from './db.ts';
 import { buildAlertMessage, buildChannels, buildDigestMessage, dispatchWithWhatsAppDailyCap, type AlertLine, type Channel, type Message } from './notify/channels.ts';
 import { detectAndFile } from './patterns.ts';
 import { notifyAfterRun } from './webhooks.ts';
-import { scrapeAll, type SourceResult } from './scrape/runner.ts';
+import type { SourceResult } from './scrape/runner.ts';
+import { scrapeWithInteractiveRecovery } from './scrape/interactiveRecovery.ts';
 import type { ScrapeProvider } from './scrape/types.ts';
 import type { Settings } from './settings.ts';
 import type { Analysis, Finding } from './types.ts';
@@ -181,20 +182,8 @@ async function doRun(ctx: AppContext, trigger: string, opts: RunOpts): Promise<R
     const failedIds = opts.failedOnly ? store.listSourceStatus().filter((s) => s.lastError && (!s.lastSuccessAt || s.lastAttemptAt !== s.lastSuccessAt)).map((s) => s.sourceId) : undefined;
     const sources = opts.skipScrape
       ? []
-      : await scrapeAll({ config, secrets: ctx.secrets, store, provider: ctx.provider, dataDir: ctx.dataDir, today, log, fast: ctx.fast || opts.quick, force: opts.force, ignoreGap: opts.ignoreGap, only: opts.failedOnly ? failedIds : opts.only, attempts: opts.quick ? 1 : undefined,
+      : await scrapeWithInteractiveRecovery({ config, secrets: ctx.secrets, store, provider: ctx.provider, dataDir: ctx.dataDir, today, log, fast: ctx.fast || opts.quick, force: opts.force, ignoreGap: opts.ignoreGap, only: opts.failedOnly ? failedIds : opts.only, attempts: opts.quick ? 1 : undefined,
         progress: (e) => { if (progress) progress.items[e.sourceId] = { label: e.label, state: e.state, message: e.message }; }, shouldCancel: () => !!progress?.cancel });
-
-    // CAPTCHA הוא מנגנון אבטחה של האתר: לא פותרים אותו אוטומטית. אם זוהה, פותחים למשתמש
-    // את אותו פרופיל ואת כתובת דף הכשל כדי שיוכל להשלים את האימות פעם אחת.
-    const verification = sources.find((s) => s.needsUserVerification);
-    if (verification && ctx.provider.interactiveLogin) {
-      const src = [...config.banks, ...config.cards].find((x) => x.id === verification.sourceId);
-      if (src) {
-        log(`[${src.id}] זוהה אימות אנושי – פותח חלון להשלמתו`);
-        setTimeout(() => void ctx.provider.interactiveLogin!({ provider: src.provider, profileDir: `${ctx.dataDir}/browser-profiles/${src.id}`, url: verification.failureUrl })
-          .catch((e) => log(`[${src.id}] פתיחת חלון אימות נכשלה: ${e instanceof Error ? e.message : e}`)), 0);
-      }
-    }
 
     const filed = sources.some((x) => x.ok) || opts.skipScrape ? detectAndFile(ctx) : [];
     const { findings } = computeAnalysis(ctx);
