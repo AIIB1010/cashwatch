@@ -13,7 +13,8 @@ test('תיקוני הספרייה: מוחלים פעם אחת, והקובץ נש
   const again = applyLibraryPatches();
   assert.deepEqual(again, [], 'הרצה שנייה לא אמורה לשנות כלום');
   const src = fs.readFileSync(file, 'utf8');
-  for (const id of ['mizrahi-postlogin', 'mizrahi-success', 'mizrahi-loggedout', 'mizrahi-logout', 'mizrahi-balanceinfo2', 'mizrahi-debug', 'mizrahi-pending-income', 'mizrahi-pending-debug']) assert.ok(src.includes(`cashwatch-patch:${id}`), id);
+  for (const id of ['mizrahi-postlogin', 'mizrahi-success', 'mizrahi-loggedout', 'mizrahi-logout', 'mizrahi-balanceinfo2', 'mizrahi-debug', 'mizrahi-pending-income', 'mizrahi-pending-debug', 'mizrahi-pending-amount']) assert.ok(src.includes(`cashwatch-patch:${id}`), id);
+  assert.ok(src.includes('txn.date && Number.isFinite(txn.amount)'), 'מזרחי לא מחזיר שורת pending ריקה כתנועה');
   assert.ok(/cashwatch-patch(:mizrahi-balance)?/.test(src));
   assert.doesNotThrow(() => new vm.Script(src, { filename: 'mizrahi.js' }), 'הקובץ אחרי התיקון חייב להיות JS תקין');
   const nav = fs.readFileSync(path.join(root, 'lib/helpers/navigation.js'), 'utf8');

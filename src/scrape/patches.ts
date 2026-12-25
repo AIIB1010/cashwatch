@@ -82,6 +82,22 @@ PATCHES.push(
     note: 'מזרחי: אבחון מקומי לעמודות סכום ממתינות',
   },
   {
+    // מזרחי מציג לעיתים שורת placeholder עם "ש''ח" בלבד. שורות בלי סכום מספרי אינן תנועות.
+    // אם עמודת החיוב ריקה, משתמשים בעמודת ההכנסה כשיש בה מספר.
+    id: 'mizrahi-pending-amount',
+    file: 'lib/scrapers/mizrahi.js',
+    from: "amount: parseFloat(amountStr.replaceAll(',', ''))," ,
+    to: "amount: (() => { const numeric = (value) => { const raw = String(value ?? '').trim(); if (!raw) return NaN; const negative = /^-|-$|^\\(.*\\)$/.test(raw); const digits = raw.replace(/[^0-9.]/g, ''); const n = Number(digits); return digits === '' || !Number.isFinite(n) ? NaN : (negative ? -n : n); }; const amount = numeric(amountStr); return Number.isFinite(amount) ? amount : numeric(incomeAmountStr); })() /* cashwatch-patch:mizrahi-pending-amount */ ,",
+    note: 'מזרחי: שימוש בסכום מספרי וסינון שורות ממתינות ריקות',
+  },
+  {
+    id: 'mizrahi-pending-filter',
+    file: 'lib/scrapers/mizrahi.js',
+    from: '.filter(txn => txn.date).map(({',
+    to: '.filter(txn => txn.date && Number.isFinite(txn.amount)).map(({',
+    note: 'מזרחי: דילוג על שורת pending ללא סכום',
+  },
+  {
     // אחרי לחיצה על "כניסה" הספרייה מחכה 20 שניות בלבד שהדף יתקדם. בנק איטי = כשל, גם בלי שום בעיית אימות.
     id: 'nav-redirect',
     file: 'lib/helpers/navigation.js',
