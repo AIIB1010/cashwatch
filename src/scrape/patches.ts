@@ -74,6 +74,14 @@ PATCHES.push(
     note: 'מזרחי: שימור סכום ההכנסה בתנועות ממתינות',
   },
   {
+    // אבחון מקומי ממוקד: ערכי עמודות הסכום בלבד, בלי תאריך או תיאור תנועה.
+    id: 'mizrahi-pending-debug',
+    file: 'lib/scrapers/mizrahi.js',
+    from: '  return pendingTxn.map(([dateStr, description, incomeAmountStr, amountStr]) => ({',
+    to: '  try { globalThis.__cashwatchMizrahiPendingRows = pendingTxn.map((row, index) => ({ index, incomeAmountStr: row[2] ?? null, amountStr: row[3] ?? null })); } catch (e) {} /* cashwatch-patch:mizrahi-pending-debug */\n  return pendingTxn.map(([dateStr, description, incomeAmountStr, amountStr]) => ({',
+    note: 'מזרחי: אבחון מקומי לעמודות סכום ממתינות',
+  },
+  {
     // אחרי לחיצה על "כניסה" הספרייה מחכה 20 שניות בלבד שהדף יתקדם. בנק איטי = כשל, גם בלי שום בעיית אימות.
     id: 'nav-redirect',
     file: 'lib/helpers/navigation.js',

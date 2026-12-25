@@ -88,7 +88,11 @@ export class RealScrapeProvider implements ScrapeProvider {
     const creds = { ...req.credentials } as Record<string, unknown>;
     // One Zero: אימות דו-שלבי בעזרת טוקן ארוך-טווח (otpLongTermToken) – נוצר פעם אחת ב-otp-setup
     (globalThis as { __cashwatchLoggedOut?: boolean }).__cashwatchLoggedOut = false;
-    if (req.provider === 'mizrahi') (globalThis as { __cashwatchMizrahiInvalidAmountRows?: unknown[] }).__cashwatchMizrahiInvalidAmountRows = undefined;
+    if (req.provider === 'mizrahi') {
+      const g = globalThis as { __cashwatchMizrahiInvalidAmountRows?: unknown[]; __cashwatchMizrahiPendingRows?: unknown[] };
+      g.__cashwatchMizrahiInvalidAmountRows = undefined;
+      g.__cashwatchMizrahiPendingRows = undefined;
+    }
     let result;
     let failureUrl: string | undefined;
     let needsUserVerification = false;
@@ -133,15 +137,19 @@ export class RealScrapeProvider implements ScrapeProvider {
                 visitRaw(raw);
                 return {
                   index,
+                  keys: Object.keys(t),
                   chargedAmountType: typeof t.chargedAmount,
                   chargedAmount: typeof t.chargedAmount === 'number' && Number.isNaN(t.chargedAmount) ? 'NaN' : t.chargedAmount ?? null,
                   originalAmountType: typeof t.originalAmount,
                   originalAmount: typeof t.originalAmount === 'number' && Number.isNaN(t.originalAmount) ? 'NaN' : t.originalAmount ?? null,
+                  incomeAmountStrType: typeof (t as typeof t & { incomeAmountStr?: unknown }).incomeAmountStr,
+                  incomeAmountStr: (t as typeof t & { incomeAmountStr?: unknown }).incomeAmountStr ?? null,
                   amountFields,
                 };
               });
             const bankRows = (globalThis as { __cashwatchMizrahiInvalidAmountRows?: unknown[] }).__cashwatchMizrahiInvalidAmountRows ?? [];
-            try { fs.writeFileSync(path.join(path.dirname(path.dirname(req.profileDir)), `debug-${req.sourceId}-invalid-amount.json`), JSON.stringify({ transactions: invalid, bankRows }, null, 2)); } catch { /* אבחון לא צריך לעצור איסוף */ }
+            const pendingRows = (globalThis as { __cashwatchMizrahiPendingRows?: unknown[] }).__cashwatchMizrahiPendingRows ?? [];
+            try { fs.writeFileSync(path.join(path.dirname(path.dirname(req.profileDir)), `debug-${req.sourceId}-invalid-amount.json`), JSON.stringify({ transactions: invalid, bankRows, pendingRows }, null, 2)); } catch { /* אבחון לא צריך לעצור איסוף */ }
           }
         }
       }
