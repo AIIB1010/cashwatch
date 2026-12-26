@@ -335,8 +335,13 @@ function updatesSection() {
   const render = (u) => {
     const info = u.info;
     const scraper = info?.scraper;
-    const msg = h('span', { class: 'small' });
-    const say = (ok, t) => { msg.className = ok ? 'small ok' : 'small err'; msg.textContent = t; };
+    const msg = h('span', { class: 'small', hidden: true });
+    const say = (ok, t) => {
+      const text = t == null || String(t).trim().toLowerCase() === 'null' || String(t).trim().toLowerCase() === 'undefined' ? '' : String(t);
+      msg.hidden = !text;
+      msg.className = ok ? 'small ok' : 'small err';
+      msg.textContent = text;
+    };
     const check = h('button', { class: 'btn', onclick: async () => { say(true, 'בודק…'); try { render(await api('/api/update/check', { method: 'POST', body: '{}' })); } catch (e) { say(false, e.message); } } }, 'בדוק עכשיו');
     const auto = h('input', { type: 'checkbox', checked: u.autoCheck, onchange: async (e) => { try { await api('/api/update/settings', { method: 'PUT', body: JSON.stringify({ autoCheck: e.target.checked }) }); } catch (er) { say(false, er.message); } } });
     const poll = async () => {
