@@ -3,6 +3,7 @@ import { addDays, fmtShort, ils, todayIn } from './engine/dates.ts';
 import { effectiveChargeMatch, type Config, type Secrets } from './config.ts';
 import type { Store } from './db.ts';
 import { buildAlertMessage, buildChannels, buildDigestMessage, dispatchWithWhatsAppDailyCap, type AlertLine, type Channel, type Message } from './notify/channels.ts';
+import { emailCandidatesForDay, includesEmailReminder } from './notify/alertPolicy.ts';
 import { detectAndFile } from './patterns.ts';
 import { notifyAfterRun } from './webhooks.ts';
 import type { SourceResult } from './scrape/runner.ts';
@@ -193,7 +194,9 @@ async function doRun(ctx: AppContext, trigger: string, opts: RunOpts): Promise<R
     const toSend: Array<{ f: Finding; tag?: string }> = [];
     for (const f of findings) {
       const st = store.getAlertState(f.key);
-      if (!st || st.resolvedAt) toSend.push({ f });
+      if (st?.dismissedFingerprint === f.fingerprint) {
+        store.upsertAlert(f, now.toISOString(), false);
+      } else if (!st || st.resolvedAt) toSend.push({ f });
       else if (st.fingerprint !== f.fingerprint) toSend.push({ f, tag: 'עודכן' });
       else if (!st.lastNotified || (now.getTime() - new Date(st.lastNotified).getTime()) / 3_600_000 >= config.alerts.reminderHours) toSend.push({ f, tag: 'תזכורת' });
       else store.upsertAlert(f, now.toISOString(), false);
@@ -209,14 +212,33 @@ async function doRun(ctx: AppContext, trigger: string, opts: RunOpts): Promise<R
         channelsResult.failed.push({ name: 'none', error: 'אין ערוץ פעיל' });
       } else {
         const todayKey = todayIn(config.timezone, now);
-        channelsResult = await dispatchWithQuota(ctx, ctx.channels, msg, todayKey);
-        if (ctx.channels.some((c) => c.name === 'whatsapp') && channelsResult.failed.some((f) => f.name === 'whatsapp')) {
+        const deliveredKeys = new Set<string>();
+        const nonEmailChannels = ctx.channels.filter((c) => c.name !== 'email');
+        if (nonEmailChannels.length) {
+          const sent = await dispatchWithQuota(ctx, nonEmailChannels, msg, todayKey);
+          channelsResult.sent.push(...sent.sent);
+          channelsResult.failed.push(...sent.failed);
+          if (sent.sent.length) for (const item of toSend) deliveredKeys.add(item.f.key);
+        }
+        const emailChannels = ctx.channels.filter((c) => c.name === 'email');
+        const emailItems = emailCandidatesForDay(toSend, store.getKv('email_alert_reminder_sent_day'), todayKey);
+        if (emailChannels.length && emailItems.length) {
+          const emailMsg = buildAlertMessage(emailItems.map(({ f, tag }) => ({ severity: f.severity, title: f.title, body: f.body, tag })), config.dashboard.publicUrl);
+          const sent = await dispatchWithQuota(ctx, emailChannels, emailMsg, todayKey);
+          channelsResult.sent.push(...sent.sent);
+          channelsResult.failed.push(...sent.failed);
+          if (sent.sent.includes('email')) {
+            for (const item of emailItems) deliveredKeys.add(item.f.key);
+            if (includesEmailReminder(emailItems)) store.setKv('email_alert_reminder_sent_day', todayKey);
+          }
+        }
+        if (nonEmailChannels.some((c) => c.name === 'whatsapp') && channelsResult.failed.some((f) => f.name === 'whatsapp')) {
           store.setKv(PENDING_WHATSAPP_KEY, JSON.stringify({ subject: msg.subject, text: msg.text.slice(0, 1024) }));
         }
+        channelsResult.sent = [...new Set(channelsResult.sent)];
+        for (const key of deliveredKeys) store.upsertAlert(findings.find((f) => f.key === key)!, now.toISOString(), true);
+        notified = deliveredKeys.size;
       }
-      const delivered = channelsResult.sent.length > 0;
-      for (const { f } of toSend) if (delivered) store.upsertAlert(f, now.toISOString(), true);
-      if (delivered) notified = toSend.length;
       for (const fl of channelsResult.failed) log(`❌ שליחה נכשלה (${fl.name}): ${fl.error}`);
     } else {
       await maybeSendDigest(ctx, sources, findings.length, filed.length);

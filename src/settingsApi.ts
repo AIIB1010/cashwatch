@@ -3,7 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import express, { type Request, type Response } from 'express';
 import { z } from 'zod';
-import { isRunning, type AppContext } from './app.ts';
+import { computeAnalysis, isRunning, type AppContext } from './app.ts';
 import { PROVIDERS, providerById } from './providers.ts';
 import { buildChannel, buildAlertMessage, dispatchWithWhatsAppDailyCap, type ChannelType } from './notify/channels.ts';
 import { currentFailureScreenshot } from './scrape/failureScreenshot.ts';
@@ -343,6 +343,15 @@ export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks
       .catch((e: unknown) => { job.state = 'error'; job.error = e instanceof Error ? e.message : String(e); })
       .finally(() => { job.finishedAt = new Date().toISOString(); });
     res.status(202).json({ jobId: job.id });
+  }));
+
+  app.post('/api/alerts/:key/ignore', (req, res) => guard(req, res, () => {
+    const key = String(req.params.key);
+    const finding = computeAnalysis(ctx).findings.find((item) => item.key === key);
+    if (!finding) return fail(res, 404, 'ההתרעה כבר אינה פעילה');
+    ctx.store.upsertAlert(finding, new Date().toISOString(), false);
+    if (!ctx.store.ignoreAlert(key)) return fail(res, 404, 'ההתרעה כבר אינה פעילה');
+    res.json({ ok: true });
   }));
 
   // ---------- הגדרות כלליות והתראות ----------

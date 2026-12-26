@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS recurring (
   active INTEGER NOT NULL DEFAULT 1, start_date TEXT, end_date TEXT, note TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS alert_state (
   key TEXT PRIMARY KEY, kind TEXT, severity TEXT, title TEXT, body TEXT, fingerprint TEXT,
-  first_seen TEXT, last_seen TEXT, last_notified TEXT, resolved_at TEXT);
+  first_seen TEXT, last_seen TEXT, last_notified TEXT, resolved_at TEXT, dismissed_fingerprint TEXT);
 CREATE TABLE IF NOT EXISTS source_status (
   source_id TEXT PRIMARY KEY, last_attempt_at TEXT, last_success_at TEXT, last_error TEXT, last_duration_ms INTEGER);
 CREATE TABLE IF NOT EXISTS runs (
@@ -47,6 +47,7 @@ export interface AlertRow extends Finding {
   lastSeen: string;
   lastNotified: string | null;
   resolvedAt: string | null;
+  dismissedFingerprint: string | null;
 }
 
 export class Store {
@@ -58,7 +59,9 @@ export class Store {
     const cols = (this.db.prepare('PRAGMA table_info(recurring)').all() as Array<{ name: string }>).map((c) => c.name);
     const tcols = (this.db.prepare('PRAGMA table_info(txns)').all() as Array<{ name: string }>).map((c) => c.name);
     const ocols = (this.db.prepare('PRAGMA table_info(card_charge_overrides)').all() as Array<{ name: string }>).map((c) => c.name);
+    const acols = (this.db.prepare('PRAGMA table_info(alert_state)').all() as Array<{ name: string }>).map((c) => c.name);
     if (!ocols.includes('state')) this.db.exec("ALTER TABLE card_charge_overrides ADD COLUMN state TEXT NOT NULL DEFAULT 'paid'");
+    if (!acols.includes('dismissed_fingerprint')) this.db.exec('ALTER TABLE alert_state ADD COLUMN dismissed_fingerprint TEXT');
     for (const [c, def] of [['original_amount', 'REAL'], ['original_currency', 'TEXT'], ['installment_no', 'INTEGER'], ['installment_total', 'INTEGER'], ['category', 'TEXT'], ['identifier', 'TEXT'], ['txn_type', 'TEXT']] as const) {
       if (!tcols.includes(c)) this.db.exec(`ALTER TABLE txns ADD COLUMN ${c} ${def}`);
     }
@@ -241,23 +244,28 @@ export class Store {
     return r ? this.rowToAlert(r) : null;
   }
   private rowToAlert(r: Record<string, string>): AlertRow {
-    return { key: r.key!, kind: r.kind as Finding['kind'], severity: r.severity as Finding['severity'], title: r.title!, body: r.body!, fingerprint: r.fingerprint!, firstSeen: r.first_seen!, lastSeen: r.last_seen!, lastNotified: r.last_notified ?? null, resolvedAt: r.resolved_at ?? null };
+    return { key: r.key!, kind: r.kind as Finding['kind'], severity: r.severity as Finding['severity'], title: r.title!, body: r.body!, fingerprint: r.fingerprint!, firstSeen: r.first_seen!, lastSeen: r.last_seen!, lastNotified: r.last_notified ?? null, resolvedAt: r.resolved_at ?? null, dismissedFingerprint: r.dismissed_fingerprint ?? null };
   }
   listAlerts(activeOnly: boolean): AlertRow[] {
     const sql = activeOnly ? 'SELECT * FROM alert_state WHERE resolved_at IS NULL ORDER BY first_seen' : 'SELECT * FROM alert_state ORDER BY last_seen DESC LIMIT 100';
     return (this.db.prepare(sql).all() as Array<Record<string, string>>).map((r) => this.rowToAlert(r));
   }
   upsertAlert(f: Finding, nowIso: string, notified: boolean) {
-    this.db.prepare(`INSERT INTO alert_state(key,kind,severity,title,body,fingerprint,first_seen,last_seen,last_notified,resolved_at) VALUES(?,?,?,?,?,?,?,?,?,NULL)
+    this.db.prepare(`INSERT INTO alert_state(key,kind,severity,title,body,fingerprint,first_seen,last_seen,last_notified,resolved_at,dismissed_fingerprint) VALUES(?,?,?,?,?,?,?,?,?,NULL,NULL)
       ON CONFLICT(key) DO UPDATE SET kind=excluded.kind,severity=excluded.severity,title=excluded.title,body=excluded.body,fingerprint=excluded.fingerprint,
       first_seen=CASE WHEN alert_state.resolved_at IS NOT NULL THEN excluded.first_seen ELSE alert_state.first_seen END,
       last_seen=excluded.last_seen, resolved_at=NULL,
+      dismissed_fingerprint=CASE WHEN alert_state.resolved_at IS NOT NULL OR alert_state.fingerprint<>excluded.fingerprint THEN NULL ELSE alert_state.dismissed_fingerprint END,
       last_notified=CASE WHEN ? THEN excluded.last_notified ELSE alert_state.last_notified END`)
       .run(f.key, f.kind, f.severity, f.title, f.body, f.fingerprint, nowIso, nowIso, notified ? nowIso : null, notified ? 1 : 0);
   }
+  ignoreAlert(key: string): boolean {
+    const result = this.db.prepare('UPDATE alert_state SET dismissed_fingerprint=fingerprint WHERE key=? AND resolved_at IS NULL').run(key);
+    return Number(result.changes) > 0;
+  }
   resolveMissing(activeKeys: string[], nowIso: string): string[] {
     const open = this.listAlerts(true).filter((a) => !activeKeys.includes(a.key));
-    for (const a of open) this.db.prepare('UPDATE alert_state SET resolved_at=? WHERE key=?').run(nowIso, a.key);
+    for (const a of open) this.db.prepare('UPDATE alert_state SET resolved_at=?, dismissed_fingerprint=NULL WHERE key=?').run(nowIso, a.key);
     return open.map((a) => a.title);
   }
 

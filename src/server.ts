@@ -120,7 +120,7 @@ export function createApp(ctx: AppContext, hooks: { onScheduleChange?: () => voi
       banks: ctx.config.banks.map((b) => ({ id: b.id, label: b.label, provider: b.provider })),
       cards: ctx.config.cards.map((c) => ({ id: c.id, label: c.label, provider: c.provider, fundingAccount: c.fundingAccount })),
       analysis,
-      alerts: findings.map((f) => ({ ...f, firstSeen: states.get(f.key)?.firstSeen ?? null, lastNotified: states.get(f.key)?.lastNotified ?? null })),
+      alerts: findings.filter((f) => states.get(f.key)?.dismissedFingerprint !== f.fingerprint).map((f) => ({ ...f, firstSeen: states.get(f.key)?.firstSeen ?? null, lastNotified: states.get(f.key)?.lastNotified ?? null })),
       sources: [...labels.values()].map((s) => {
         const st = ctx.store.listSourceStatus().find((x) => x.sourceId === s.id);
         return { id: s.id, label: s.label, provider: s.provider, lastAttemptAt: st?.lastAttemptAt ?? null, lastSuccessAt: st?.lastSuccessAt ?? null, lastError: st?.lastError ? withHint(st.lastError) : null, failureScreenshotAvailable: !!currentFailureScreenshot(ctx.dataDir, s.id, st), balanceHints: readBalanceHints(ctx.dataDir, s.id), attempts: ctx.store.recentAttempts(s.id, 14) };

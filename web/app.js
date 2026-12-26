@@ -74,12 +74,23 @@ function alertCard(a) {
     h('div', { class: 'alert-body' }, h('b', {}, a.title), h('div', { class: 'small' }, first),
       rest.length ? h('details', {}, h('summary', {}, 'פרטים'), h('pre', {}, rest.join('\n'))) : null,
       a.key.startsWith('scrape-failed:') && state?.sources?.find((s) => s.id === a.key.slice('scrape-failed:'.length))?.failureScreenshotAvailable
-        ? h('a', { class: 'small', href: `/api/failures/${a.key.split(':')[1]}`, target: '_blank', rel: 'noopener' }, 'צילום מסך של הכישלון ↗') : null));
+        ? h('a', { class: 'small', href: `/api/failures/${a.key.split(':')[1]}`, target: '_blank', rel: 'noopener' }, 'צילום מסך של הכישלון ↗') : null,
+      h('button', { class: 'btn small ghost', onclick: async () => {
+        try {
+          await api(`/api/alerts/${encodeURIComponent(a.key)}/ignore`, { method: 'POST', body: '{}' });
+          await load(true);
+          renderAlertsList();
+        } catch (e) { alert(e.message); }
+      } }, 'התעלם')));
+}
+
+function renderAlertsList() {
+  const list = $('alertsList');
+  list.replaceChildren(...(state.alerts.length ? state.alerts.map(alertCard) : [h('div', { class: 'empty' }, '🎉 אין התראות פעילות. הכול תקין.')]));
 }
 
 function openAlerts() {
-  const list = $('alertsList');
-  list.replaceChildren(...(state.alerts.length ? state.alerts.map(alertCard) : [h('div', { class: 'empty' }, '🎉 אין התראות פעילות. הכול תקין.')]));
+  renderAlertsList();
   $('alertsDlg').showModal();
 }
 
