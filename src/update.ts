@@ -99,6 +99,8 @@ type FetchFn = (url: string, init?: {
   json(): Promise<unknown>;
   text(): Promise<string>;
   arrayBuffer(): Promise<ArrayBuffer>;
+  headers?: Headers;
+  body?: ReadableStream<Uint8Array> | null;
 }>;
 
 const ALLOWED_HOSTS = /^https:\/\/(github\.com|objects\.githubusercontent\.com|release-assets\.githubusercontent\.com)\//;
@@ -208,6 +210,7 @@ export async function downloadInstaller(
   info: UpdateInfo,
   dir: string,
   fetchFn: FetchFn = fetch as unknown as FetchFn,
+  onProgress?: (receivedBytes: number, totalBytes?: number) => void,
 ): Promise<string> {
   if (!info.assetUrl || !info.sha256Url) {
     throw new Error('ל-Release אין קובץ התקנה עם checksum – אי אפשר לעדכן אוטומטית. הורד ידנית מדף ה-Release.');
@@ -224,14 +227,37 @@ export async function downloadInstaller(
   }
 
   const res = await fetchFn(info.assetUrl, {
-    signal: AbortSignal.timeout(10 * 60_000),
+    signal: AbortSignal.timeout(30 * 60_000),
   });
 
   if (!res.ok) {
     throw new Error(`הורדת המתקין נכשלה (${res.status})`);
   }
 
-  const buf = Buffer.from(await res.arrayBuffer());
+  const parsedLength = Number(res.headers?.get('content-length'));
+  const totalBytes = Number.isFinite(parsedLength) && parsedLength > 0 ? parsedLength : undefined;
+  let buf: Buffer;
+  if (res.body) {
+    const reader = res.body.getReader();
+    const chunks: Buffer[] = [];
+    let receivedBytes = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = Buffer.from(value);
+      receivedBytes += chunk.length;
+      if (receivedBytes > 400_000_000) {
+        await reader.cancel();
+        throw new Error('גודל המתקין חריג');
+      }
+      chunks.push(chunk);
+      onProgress?.(receivedBytes, totalBytes);
+    }
+    buf = Buffer.concat(chunks, receivedBytes);
+  } else {
+    buf = Buffer.from(await res.arrayBuffer());
+    onProgress?.(buf.length, totalBytes);
+  }
 
   if (buf.length < 1_000_000 || buf.length > 400_000_000) {
     throw new Error('גודל המתקין חריג');

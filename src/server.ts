@@ -246,7 +246,13 @@ export function createApp(ctx: AppContext, hooks: { onScheduleChange?: () => voi
     res.status(202).json(updateView());
     void (async () => {
       try {
-        const file = await downloadInstaller(info, path.join(ctx.dataDir, 'updates'));
+        const file = await downloadInstaller(info, path.join(ctx.dataDir, 'updates'), undefined, (received, total) => {
+          const mb = (received / 1_000_000).toFixed(1);
+          const message = total
+            ? `מוריד את ${info.latest}… ${Math.floor(received / total * 100)}% (${mb}/${(total / 1_000_000).toFixed(1)} MB)`
+            : `מוריד את ${info.latest}… ${mb} MB`;
+          applyState = { state: 'downloading', message };
+        });
         applyState = { state: 'installing', message: 'מתקין… התוכנה תיסגר ותיפתח מחדש (נתונים והגדרות נשמרים)' };
         ctx.log(`⬆️ מעדכן ל-${info.latest}`);
         await launchUpdater(file, projectRootDir());

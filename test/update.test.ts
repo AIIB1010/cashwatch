@@ -61,9 +61,15 @@ test('הורדת מתקין: מאמת SHA-256, דוחה אי-התאמה וחוס
   const data = Buffer.alloc(1_200_000, 7);
   const good = createHash('sha256').update(data).digest('hex');
   const info = await checkForUpdate('o/r', '1.3.1', async () => resp(rel()));
-  const mk = (sum: string) => async (url: string) => (url.endsWith('.sha256') ? resp(`${sum}  CashWatch-Setup-1.4.0.exe\n`) : resp(data));
-  const file = await downloadInstaller(info, dir, mk(good));
+  const mk = (sum: string) => async (url: string) => (url.endsWith('.sha256') ? resp(`${sum}  CashWatch-Setup-1.4.0.exe\n`) : {
+    ...resp(data),
+    headers: new Headers({ 'content-length': String(data.length) }),
+    body: new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(data.subarray(0, 600_000)); controller.enqueue(data.subarray(600_000)); controller.close(); } }),
+  });
+  const progress: Array<[number, number | undefined]> = [];
+  const file = await downloadInstaller(info, dir, mk(good), (received, total) => progress.push([received, total]));
   assert.ok(fs.existsSync(file) && file.endsWith('CashWatch-Setup-1.4.0.exe'));
+  assert.deepEqual(progress.at(-1), [data.length, data.length], 'הורדת המתקין מדווחת התקדמות bytes אמיתית');
   fs.rmSync(file);
   await assert.rejects(downloadInstaller(info, dir, mk('0'.repeat(64))), /checksum/);
   assert.equal(fs.readdirSync(dir).length, 0, 'קובץ לא תקין לא נשמר');
