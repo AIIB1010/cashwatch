@@ -5,26 +5,41 @@ on:
     - cron: '17 5 * * *'
   workflow_dispatch: {}
 
-permissions:
-  contents: write
-  actions: write
+permissions: {}
 
 concurrency:
   group: watch-scraper
   cancel-in-progress: false
 
+# ספריית הגירוד מתעדכנת מיד; כל תלות אחרת ממתינה שבוע (דורש npm 11, ולכן Node 24).
+# אם גרסה חדשה דורשת תלות טרייה, ההתקנה נכשלת ומנסים שוב למחרת.
+env:
+  PUPPETEER_SKIP_DOWNLOAD: '1'
+  NPM_CONFIG_IGNORE_SCRIPTS: 'true'
+  NPM_CONFIG_MIN_RELEASE_AGE: '7'
+  NPM_CONFIG_MIN_RELEASE_AGE_EXCLUDE: israeli-bank-scrapers
+
 jobs:
-  update:
+  # מריץ קוד של חבילות npm, ולכן בלי הרשאת כתיבה ובלי טוקן בתיקייה
+  test:
     runs-on: windows-latest
-    env:
-      PUPPETEER_SKIP_DOWNLOAD: '1'
+    permissions:
+      contents: read
+    outputs:
+      update: ${{ steps.check.outputs.update }}
+      repair: ${{ steps.check.outputs.repair }}
+      latest: ${{ steps.check.outputs.latest }}
+      app: ${{ steps.check.outputs.app }}
+      sha: ${{ steps.lock.outputs.sha }}
+      hash: ${{ steps.lock.outputs.hash }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: main
-      - uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '22.x'
+          node-version: '24.x'
           check-latest: true
 
       - name: בדיקת גרסת הגירוד האחרונה
@@ -61,14 +76,29 @@ jobs:
           'repair=false' >> $env:GITHUB_OUTPUT
           "New scraper version found: $current → $latest. Installing into a temporary CI checkout." >> $env:GITHUB_STEP_SUMMARY
 
-      - name: עדכון תלות ובניית גרסת CashWatch חדשה
+      # נקבע לפני שקוד של חבילה כלשהי רץ. ה-job הבא יוצר את אותם קבצים בעצמו ומשווה
+      - name: עדכון קובצי התלויות
+        id: lock
         if: steps.check.outputs.update == 'true'
         shell: pwsh
+        env:
+          LATEST: ${{ steps.check.outputs.latest }}
         run: |
-          npm install --save-exact "israeli-bank-scrapers@${{ steps.check.outputs.latest }}"
+          npm install --package-lock-only --save-exact "israeli-bank-scrapers@$env:LATEST"
           if ($LASTEXITCODE -ne 0) { throw 'npm install failed' }
           npm version patch --no-git-tag-version
           if ($LASTEXITCODE -ne 0) { throw 'CashWatch version bump failed' }
+          "hash=$((Get-FileHash package.json).Hash)-$((Get-FileHash package-lock.json).Hash)" >> $env:GITHUB_OUTPUT
+          "sha=$(git rev-parse HEAD)" >> $env:GITHUB_OUTPUT
+
+      - name: התקנה, אימות חתימות ובדיקות
+        if: steps.check.outputs.update == 'true'
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
+          npm audit signatures
+          if ($LASTEXITCODE -ne 0) { throw 'Registry signature check failed; scraper update was not released' }
           npm run typecheck
           if ($LASTEXITCODE -ne 0) { throw 'Typecheck failed; scraper update was not released' }
           npm test
@@ -76,11 +106,36 @@ jobs:
           npm run build
           if ($LASTEXITCODE -ne 0) { throw 'Build failed; scraper update was not released' }
 
+  # יש הרשאת כתיבה, ולכן לא מריץ שום קוד של חבילות: רק npm עצמו, בלי סקריפטים
+  release:
+    needs: test
+    if: needs.test.outputs.update == 'true' || needs.test.outputs.repair == 'true'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.test.outputs.sha || 'main' }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.x'
+          check-latest: true
+
       - name: יצירת commit ותג לגרסה שעברה בדיקות
-        if: steps.check.outputs.update == 'true'
+        if: needs.test.outputs.update == 'true'
         id: tag
         shell: pwsh
+        env:
+          LATEST: ${{ needs.test.outputs.latest }}
+          TESTED: ${{ needs.test.outputs.hash }}
         run: |
+          npm install --package-lock-only --save-exact "israeli-bank-scrapers@$env:LATEST"
+          if ($LASTEXITCODE -ne 0) { throw 'npm install failed' }
+          npm version patch --no-git-tag-version
+          if ($LASTEXITCODE -ne 0) { throw 'CashWatch version bump failed' }
+          if ("$((Get-FileHash package.json).Hash)-$((Get-FileHash package-lock.json).Hash)" -ne $env:TESTED) { throw 'Dependency files differ from the tested ones; nothing was released' }
           $package = Get-Content package.json | ConvertFrom-Json
           $appVersion = [string]$package.version
           $scraperVersion = [string]$package.dependencies.'israeli-bank-scrapers'
@@ -101,13 +156,14 @@ jobs:
           "Created $tag with scraper version $scraperVersion after all tests passed." >> $env:GITHUB_STEP_SUMMARY
 
       - name: הפעלת בניית Windows והעלאת Release
-        if: steps.check.outputs.update == 'true' || steps.check.outputs.repair == 'true'
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NEW_VERSION: ${{ steps.tag.outputs.app }}
+          CURRENT_VERSION: ${{ needs.test.outputs.app }}
         run: |
-          $version = '${{ steps.tag.outputs.app }}'
-          if (-not $version) { $version = '${{ steps.check.outputs.app }}' }
+          $version = $env:NEW_VERSION
+          if (-not $version) { $version = $env:CURRENT_VERSION }
           $tag = "v$version"
           $headers = @{
             Authorization = "Bearer $env:GITHUB_TOKEN"
