@@ -1,4 +1,3 @@
-import { timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,16 +5,22 @@ import dns from 'node:dns/promises';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { cancelRun, computeAnalysis, getProgress, isRunning, runDaily, type AppContext } from './app.ts';
+import { occurrenceKey } from './engine/analyze.ts';
+import { registerTransactions } from './transactions.ts';
 import { addDays, todayIn } from './engine/dates.ts';
 import { openDashboardWindow } from './openApp.ts';
 import { isRunDue } from './schedule.ts';
+import { hostGuard, lockGuard, passwordGuard, safeListenHost, sameOriginGuard } from './access.ts';
+import { balanceHints, hasFailureScreenshot } from './diagnostics.ts';
 import { registerSettingsApi } from './settingsApi.ts';
+import { ThrottledError } from './throttle.ts';
+import { validationMessage } from './validation.ts';
+import { autoBackup } from './backup.ts';
 import { withHint } from './scrape/types.ts';
 import { getLogo, removeLogo, saveCustomLogo } from './logos.ts';
 import { apiV1Router } from './apiV1.ts';
-import { cacheUpdate, canAutoInstall, checkForUpdate, checkScraperVersion, downloadInstaller, installedScraperVersion, launchUpdater, projectRootDir, readCachedUpdate, REPO_RE, updateForVersion, type UpdateInfo } from './update.ts';
+import { cacheUpdate, canAutoInstall, checkForUpdate, checkScraperVersion, downloadInstaller, installedScraperVersion, launchUpdater, projectRootDir, readCachedUpdate, updateForVersion, type UpdateInfo } from './update.ts';
 import { cleanupIssuerItems, detectAndFile, explainDetection } from './patterns.ts';
-import { currentFailureScreenshot } from './scrape/failureScreenshot.ts';
 
 export { APP_VERSION } from './version.ts';
 import { APP_VERSION } from './version.ts';
@@ -55,44 +60,30 @@ const recurringSchema = z.object({
   startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().default(null),
   endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().default(null),
   note: z.string().max(300).default(''),
-});
-
-/** "מועמדים" ליתרה שנשמרו באיסוף האחרון (אם הבנק לא החזיר יתרה) */
-function readBalanceHints(dataDir: string, id: string): Array<{ from: string; value: number }> {
-  try {
-    const info = JSON.parse(fs.readFileSync(path.join(dataDir, `debug-${id}.json`), 'utf8')) as { candidates?: Array<{ from: string; value: number }> };
-    return (info.candidates ?? []).filter((c) => typeof c.value === 'number').slice(0, 8);
-  } catch { return []; }
-}
+}).refine((x) => !x.startDate || !x.endDate || x.startDate <= x.endDate, { path: ['endDate'], message: 'מוקדם מתאריך ההתחלה' });
 
 export function createApp(ctx: AppContext, hooks: { onScheduleChange?: () => void } = {}): express.Express {
   const app = express();
-  const password = ctx.secrets.dashboardPassword;
   app.disable('x-powered-by');
 
   app.use((_req, res, next) => {
-    res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'");
+    res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Cache-Control', 'no-store');
     next();
   });
 
+  app.use(hostGuard(ctx));
+  app.use('/api', sameOriginGuard);
+
   // API פתוח (v1) – מאומת בטוקן משלו, לכן מורכב לפני סיסמת הדשבורד
   app.use('/api/v1', apiV1Router(ctx));
 
-  if (password) {
-    const want = Buffer.from(password);
-    app.use((req, res, next) => {
-      const h = req.headers.authorization ?? '';
-      if (h.startsWith('Basic ')) {
-        const given = Buffer.from(Buffer.from(h.slice(6), 'base64').toString('utf8').split(':').slice(1).join(':'));
-        if (given.length === want.length && timingSafeEqual(given, want)) return next();
-      }
-      res.setHeader('WWW-Authenticate', 'Basic realm="CashWatch", charset="UTF-8"');
-      res.status(401).send('נדרשת התחברות');
-    });
-  }
+  app.use(passwordGuard(ctx));
 
   // הגנת CSRF: פעולות שמשנות מצב דורשות כותרת מותאמת (מכריחה preflight, שנחסם בבקשות cross-site)
   app.use('/api', (req: Request, res: Response, next: NextFunction) => {
@@ -101,15 +92,19 @@ export function createApp(ctx: AppContext, hooks: { onScheduleChange?: () => voi
     }
     next();
   });
+  app.use('/api', lockGuard(ctx));
+  app.use('/api/backup', express.json({ limit: '25mb' })); // קובץ גיבוי שלם; כל השאר נשאר מוגבל
   app.use(express.json({ limit: '50kb' }));
 
   app.get('/api/state', (_req, res) => {
+    if (ctx.settings?.locked) return void res.json({ version: APP_VERSION, locked: true });
     const { analysis, findings } = computeAnalysis(ctx);
     const states = new Map(ctx.store.listAlerts(true).map((a) => [a.key, a]));
     const labels = new Map([...ctx.config.banks, ...ctx.config.cards].map((s) => [s.id, s]));
+    const statuses = new Map(ctx.store.listSourceStatus().map((x) => [x.sourceId, x]));
     res.json({
       version: APP_VERSION,
-      locked: !!ctx.settings?.locked,
+      locked: false,
       update: (() => { const u = updateForVersion(readCachedUpdate(ctx.store), APP_VERSION, installedScraperVersion() ?? undefined); return u?.available ? { latest: u.latest, releaseUrl: u.releaseUrl ?? null } : null; })(),
       detection: explainDetection(ctx),
       now: (ctx.nowFn?.() ?? new Date()).toISOString(),
@@ -117,13 +112,14 @@ export function createApp(ctx: AppContext, hooks: { onScheduleChange?: () => voi
       running: isRunning(),
       progress: getProgress(),
       schedule: { mode: ctx.config.schedule.mode, times: ctx.config.schedule.times },
-      banks: ctx.config.banks.map((b) => ({ id: b.id, label: b.label, provider: b.provider })),
-      cards: ctx.config.cards.map((c) => ({ id: c.id, label: c.label, provider: c.provider, fundingAccount: c.fundingAccount })),
+      banks: ctx.config.banks.map((b) => ({ id: b.id, label: b.label, provider: b.provider, paused: b.paused, manualBalance: !ctx.store.getBalance(b.id) && !!ctx.store.getAnchor(b.id) })),
+      cards: ctx.config.cards.map((c) => ({ id: c.id, label: c.label, provider: c.provider, fundingAccount: c.fundingAccount, paused: c.paused })),
       analysis,
       alerts: findings.filter((f) => states.get(f.key)?.dismissedFingerprint !== f.fingerprint).map((f) => ({ ...f, firstSeen: states.get(f.key)?.firstSeen ?? null, lastNotified: states.get(f.key)?.lastNotified ?? null })),
+      ignoredAlerts: findings.filter((f) => states.get(f.key)?.dismissedFingerprint === f.fingerprint),
       sources: [...labels.values()].map((s) => {
-        const st = ctx.store.listSourceStatus().find((x) => x.sourceId === s.id);
-        return { id: s.id, label: s.label, provider: s.provider, lastAttemptAt: st?.lastAttemptAt ?? null, lastSuccessAt: st?.lastSuccessAt ?? null, lastError: st?.lastError ? withHint(st.lastError) : null, failureScreenshotAvailable: !!currentFailureScreenshot(ctx.dataDir, s.id, st), balanceHints: readBalanceHints(ctx.dataDir, s.id), attempts: ctx.store.recentAttempts(s.id, 14) };
+        const st = statuses.get(s.id);
+        return { id: s.id, label: s.label, provider: s.provider, paused: s.paused, lastAttemptAt: st?.lastAttemptAt ?? null, lastSuccessAt: st?.lastSuccessAt ?? null, lastError: st?.lastError ? withHint(st.lastError) : null, failureScreenshotAvailable: hasFailureScreenshot(ctx.dataDir, s.id, st), balanceHints: balanceHints(ctx.store, ctx.dataDir, s.id), attempts: ctx.store.recentAttempts(s.id, 14) };
       }),
       recurring: ctx.store.listRecurring(),
       runs: ctx.store.listRuns(8),
@@ -142,7 +138,7 @@ export function createApp(ctx: AppContext, hooks: { onScheduleChange?: () => voi
     try { await fn(req, res); }
     catch (e) {
       if (res.headersSent) return;
-      if (e instanceof z.ZodError) return void res.status(400).json({ error: e.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ') });
+      if (e instanceof z.ZodError) return void res.status(400).json({ error: validationMessage(e) });
       res.status(500).json({ error: e instanceof Error ? e.message : String(e) });
     }
   };
@@ -161,7 +157,18 @@ export function createApp(ctx: AppContext, hooks: { onScheduleChange?: () => voi
     res.json({ ok: true, dismissed: keys.length });
   }));
   app.post('/api/recurring/approve-all', handle((_req, res) => { res.json({ approved: ctx.store.approveAllAuto() }); }));
-  app.post('/api/recurring/detect', handle((_req, res) => { res.json({ added: detectAndFile(ctx).length }); }));
+  app.post('/api/recurring/detect', handle((_req, res) => { res.json({ added: detectAndFile(ctx, true).length }); }));
+  app.delete('/api/recurring/dismiss', handle((_req, res) => { res.json({ restored: ctx.store.clearDismissed() }); }));
+  /** מועד אחד שטופל או מדולג. POST מסמן, DELETE מבטל */
+  const settle = (on: boolean) => handle((req, res) => {
+    const id = Number(req.params.id);
+    const { date } = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) }).parse(req.body);
+    if (!ctx.store.getRecurring(id)) return void res.status(404).json({ error: 'ההוראה הקבועה לא נמצאה. ייתכן שנמחקה.' });
+    ctx.store.settleOccurrence(occurrenceKey(id, date), on, addDays(todayIn(ctx.config.timezone), -60));
+    res.json({ ok: true });
+  });
+  app.post('/api/recurring/:id/settle', settle(true));
+  app.delete('/api/recurring/:id/settle', settle(false));
   app.delete('/api/recurring/:id', handle((req, res) => {
     if (!ctx.store.deleteRecurring(Number(req.params.id))) return void res.status(404).json({ error: 'לא נמצא' });
     res.json({ ok: true });
@@ -231,8 +238,9 @@ export function createApp(ctx: AppContext, hooks: { onScheduleChange?: () => voi
   app.post('/api/update/check', handle(async (_req, res) => { await doCheck(); res.json(updateView()); }));
   app.put('/api/update/settings', handle((req, res) => {
     if (!ctx.settings) return void res.status(400).json({ error: 'לא רלוונטי במצב הזה' });
-    const b = z.object({ autoCheck: z.boolean().optional(), repo: z.string().regex(REPO_RE, 'פורמט: owner/repo').optional() }).parse(req.body);
-    ctx.settings.updateConfig((c) => { if (b.autoCheck !== undefined) c.update.autoCheck = b.autoCheck; if (b.repo) c.update.repo = b.repo; });
+    const b = z.object({ autoCheck: z.boolean().optional() }).parse(req.body);
+    // מאגר העדכונים לא ניתן לשינוי מכאן: מי שמשנה אותו קובע איזה קובץ הרצה יותקן
+    ctx.settings.updateConfig((c) => { if (b.autoCheck !== undefined) c.update.autoCheck = b.autoCheck; });
     res.json(updateView());
   }));
   app.post('/api/update/apply', handle(async (_req, res) => {
@@ -273,36 +281,63 @@ export function createApp(ctx: AppContext, hooks: { onScheduleChange?: () => voi
     })();
   }));
 
-  // פתיחת נעילת הסיסמה (פעם אחת אחרי הפעלת המחשב). האטה קלה בניסיון כושל מקשה על ניחושים דרך הממשק
-  let failedUnlocks = 0;
+  // פתיחת נעילת הסיסמה (פעם אחת אחרי הפעלת המחשב)
   app.post('/api/unlock', async (req, res) => {
     if (!ctx.settings) return void res.status(400).json({ error: 'לא רלוונטי במצב הזה' });
-    const pass = typeof req.body?.passphrase === 'string' ? req.body.passphrase : '';
+    const pass = typeof req.body?.passphrase === 'string' ? req.body.passphrase.slice(0, 200) : '';
     try {
-      if (failedUnlocks >= 3) await new Promise((r) => setTimeout(r, Math.min(failedUnlocks, 10) * 1000));
-      ctx.settings.unlock(pass);
-      failedUnlocks = 0;
+      await ctx.settings.unlock(pass);
       ctx.log('🔓 המערכת נפתחה');
+      flushStoreNotices(ctx);
+      startupCleanup(ctx);
       res.json({ ok: true });
     } catch (e) {
-      failedUnlocks++;
-      res.status(401).json({ error: e instanceof Error ? e.message : 'סיסמה שגויה' });
+      if (e instanceof ThrottledError) return void res.status(429).set('Retry-After', String(e.seconds)).json({ error: e.message });
+      const wrong = e instanceof Error && e.message === 'סיסמה שגויה';
+      if (!wrong) ctx.log(`❌ פתיחת הנעילה נכשלה: ${e instanceof Error ? e.message : e}`);
+      res.status(wrong ? 401 : 500).json({ error: e instanceof Error ? e.message : 'סיסמה שגויה' });
     }
   });
 
   app.post('/api/run', (req, res) => {
     if (isRunning()) return void res.status(409).json({ error: 'ריצה כבר מתבצעת' });
     const failedOnly = req.body?.failedOnly === true;
-    runDaily(ctx, failedOnly ? 'manual-failed' : 'manual', { force: true, quick: true, failedOnly }).catch((e) => ctx.log(`ריצה ידנית נכשלה: ${e instanceof Error ? e.message : e}`));
+    const source = req.body?.source;
+    if (source !== undefined && ![...ctx.config.banks, ...ctx.config.cards].some((s) => s.id === source)) return void res.status(404).json({ error: 'המקור לא נמצא' });
+    runDaily(ctx, source ? 'manual-one' : failedOnly ? 'manual-failed' : 'manual', { force: true, quick: true, failedOnly, only: source ? [source] : undefined }).catch((e) => ctx.log(`ריצה ידנית נכשלה: ${e instanceof Error ? e.message : e}`));
     res.status(202).json({ started: true });
   });
 
   registerSettingsApi(app, ctx, hooks);
+  registerTransactions(app, ctx);
 
   app.post('/api/run/cancel', (_req, res) => { res.json({ canceled: cancelRun() }); });
 
-  if (!ctx.config.dashboard.headless) app.use(express.static(path.join(projectRoot(), 'web'), { extensions: ['html'] }));
+  if (!ctx.config.dashboard.headless) app.use(express.static(path.join(projectRoot(), 'web'), {
+    extensions: ['html'],
+    // קבצי הממשק לא מכילים נתונים: נשמרים בדפדפן ונבדקים מול השרת בכל טעינה, כך שעדכון גרסה נראה מיד
+    setHeaders: (res) => { res.setHeader('Cache-Control', 'no-cache'); },
+  }));
+
+  // תשובת שגיאה אחידה, בלי stack ובלי נתיבים מהמחשב
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) return next(err);
+    const e = err as { status?: number; type?: string };
+    const status = e.status && e.status >= 400 && e.status < 500 ? e.status : 500;
+    if (status === 500) ctx.log(`❌ שגיאת שרת ב-${req.method} ${req.path}: ${err instanceof Error ? err.message : err}`);
+    res.status(status).json({ error: e.type === 'entity.parse.failed' ? 'גוף הבקשה אינו JSON תקין' : e.type === 'entity.too.large' ? 'הבקשה גדולה מדי' : status === 500 ? 'שגיאה פנימית. הפרטים ביומן.' : 'בקשה לא תקינה' });
+  });
   return app;
+}
+
+/** הודעות מההמרה להצפנה נאספות לפני שיש יומן */
+export function flushStoreNotices(ctx: AppContext): void {
+  for (const n of ctx.store.notices.splice(0)) ctx.log(n);
+  ctx.store.log = ctx.log;
+}
+
+function startupCleanup(ctx: AppContext): void {
+  try { const n = cleanupIssuerItems(ctx.store); if (n) ctx.log(`🧹 הוסרו ${n} הוראות קבועות אוטומטיות שהן חיובי כרטיס אשראי`); } catch { /* לא קריטי */ }
 }
 
 async function isOnline(): Promise<boolean> {
@@ -318,15 +353,17 @@ async function isOnline(): Promise<boolean> {
  */
 export function startServer(ctx: AppContext): { close: () => void } {
   const app = createApp(ctx);
-  const { host, port } = ctx.config.dashboard;
+  const { port } = ctx.config.dashboard;
+  const host = safeListenHost(ctx);
+  flushStoreNotices(ctx);
   const server = app.listen(port, host, () => {
     const url = `http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`;
     ctx.log(`📊 דשבורד: ${url}`);
-    if (ctx.settings?.locked) {
+    if (!ctx.settings?.locked) startupCleanup(ctx);
+    else {
       ctx.log('🔒 המערכת נעולה בסיסמה – פתח את CashWatch והזן סיסמה כדי שהבדיקות יחזרו לרוץ');
       void import('./notify/desktop.ts').then((m) => m.sendDesktopNotification('CashWatch נעול', 'פתח את CashWatch והזן את סיסמת הנעילה כדי שהבדיקות האוטומטיות יתחילו')).catch(() => {});
     }
-    try { const n = cleanupIssuerItems(ctx.store); if (n) ctx.log(`🧹 הוסרו ${n} הוראות קבועות אוטומטיות שהן חיובי כרטיס אשראי`); } catch { /* לא קריטי */ }
     if (!process.env.CASHWATCH_NO_OPEN && !ctx.config.dashboard.headless && process.stdout.isTTY && ['win32', 'darwin'].includes(process.platform)) openDashboardWindow(url, ctx.dataDir);
   });
 
@@ -342,6 +379,7 @@ export function startServer(ctx: AppContext): { close: () => void } {
     try {
       const c = ctx.config;
       if (ctx.settings?.locked) return; // נעול בסיסמה – מחכים שהמשתמש יפתח בדשבורד
+      if (ctx.settings) await autoBackup(ctx.settings, ctx.log);
       if (isRunning() || (!c.banks.length && !c.cards.length)) return;
       const lastOk = ctx.store.lastSuccessfulRun();
       const lastAttempt = ctx.store.lastRunStartedAt();

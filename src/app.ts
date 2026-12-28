@@ -6,6 +6,7 @@ import { buildAlertMessage, buildChannels, buildDigestMessage, dispatchWithWhats
 import { emailCandidatesForDay, includesEmailReminder } from './notify/alertPolicy.ts';
 import { detectAndFile } from './patterns.ts';
 import { notifyAfterRun } from './webhooks.ts';
+import { safeRequest } from './safeRequest.ts';
 import type { SourceResult } from './scrape/runner.ts';
 import { scrapeWithInteractiveRecovery } from './scrape/interactiveRecovery.ts';
 import type { ScrapeProvider } from './scrape/types.ts';
@@ -67,6 +68,7 @@ export function computeAnalysis(ctx: AppContext): { analysis: Analysis; findings
     recurring: store.listRecurring().filter((r) => accounts.some((a) => a.id === r.accountId)),
     confirmedCardCharges: store.confirmedCardChargeKeys(),
     notPaidCardCharges: store.cardChargeOverrideKeys('not-paid'),
+    settledOccurrences: store.settledOccurrences(),
   });
 
   const labels = new Map([...config.banks, ...config.cards].map((s) => [s.id, s.label]));
@@ -79,11 +81,23 @@ export function computeAnalysis(ctx: AppContext): { analysis: Analysis; findings
   // כמה כשלונות רצופים אחרונים לכל מקור (לפי יומן הניסיונות)
   const failStreak = new Map<string, number>();
   for (const r of rows) { let n = 0; for (const a of store.recentAttempts(r.sourceId, 8).reverse()) { if (a.ok) break; n++; } failStreak.set(r.sourceId, n); }
-  const findings = [...sourceFindings(rows, now, config.scraping.staleAfterHours, 24, failStreak), ...analysis.findings];
+  // מקור מושהה לא נאסף בכוונה, ולכן אין מה להתריע על כשל או על נתונים ישנים
+  const paused = pausedSources(config);
+  const findings = [...sourceFindings(rows.filter((r) => !paused.has(r.sourceId)), now, config.scraping.staleAfterHours, 24, failStreak), ...analysis.findings];
+  for (const [source, n] of store.unreadable()) {
+    findings.push({
+      key: `data-integrity:${source ?? 'general'}`, kind: 'data-integrity', severity: 'critical',
+      title: `${n} רשומות של ${(source && labels.get(source)) || 'CashWatch'} לא נקראו`,
+      body: 'הנתונים השמורים נפגמו, ולכן התחזית עלולה להיות חסרה. לחץ "רענן נתונים עכשיו" כדי לאסוף מחדש. אם ההתראה נשארת, שחזר את תיקיית data מגיבוי.',
+      fingerprint: String(n),
+    });
+  }
   const rank = { critical: 0, warning: 1, info: 2 } as const;
   findings.sort((a, b) => rank[a.severity] - rank[b.severity]);
   return { analysis, findings };
 }
+
+export const pausedSources = (config: Config): Set<string> => new Set([...config.banks, ...config.cards].filter((s) => s.paused).map((s) => s.id));
 
 let running: Promise<RunSummary> | null = null;
 const RUN_TIMEOUT_MIN = 30;
@@ -181,9 +195,12 @@ async function doRun(ctx: AppContext, trigger: string, opts: RunOpts): Promise<R
     const today = todayIn(config.timezone, ctx.nowFn?.() ?? new Date());
     await retryPendingWhatsApp(ctx, today);
     const failedIds = opts.failedOnly ? store.listSourceStatus().filter((s) => s.lastError && (!s.lastSuccessAt || s.lastAttemptAt !== s.lastSuccessAt)).map((s) => s.sourceId) : undefined;
+    // מקור מושהה נאסף רק כשהמשתמש ביקש אותו בשמו
+    const paused = trigger === 'manual-one' ? new Set<string>() : pausedSources(config);
+    const only = (opts.failedOnly ? failedIds : opts.only) ?? [...config.banks, ...config.cards].map((s) => s.id);
     const sources = opts.skipScrape
       ? []
-      : await scrapeWithInteractiveRecovery({ config, secrets: ctx.secrets, store, provider: ctx.provider, dataDir: ctx.dataDir, today, log, fast: ctx.fast || opts.quick, force: opts.force, ignoreGap: opts.ignoreGap, only: opts.failedOnly ? failedIds : opts.only, attempts: opts.quick ? 1 : undefined,
+      : await scrapeWithInteractiveRecovery({ config, secrets: ctx.secrets, store, provider: ctx.provider, dataDir: ctx.dataDir, today, log, fast: ctx.fast || opts.quick, force: opts.force, ignoreGap: opts.ignoreGap, only: only.filter((id) => !paused.has(id)), attempts: opts.quick ? 1 : undefined,
         progress: (e) => { if (progress) progress.items[e.sourceId] = { label: e.label, state: e.state, message: e.message }; }, shouldCancel: () => !!progress?.cancel });
 
     const filed = sources.some((x) => x.ok) || opts.skipScrape ? detectAndFile(ctx) : [];
@@ -247,14 +264,14 @@ async function doRun(ctx: AppContext, trigger: string, opts: RunOpts): Promise<R
 
     summary = { ok: sources.every((s) => s.ok || s.skipped), sources, findings: findings.length, notified, channels: channelsResult, resolved, filed: filed.length };
     store.finishRun(runId, nowIso(), summary.ok, summary);
-    await ping(config.healthcheckUrl, summary.ok ? '' : '/fail', log);
+    await ping(ctx, summary.ok ? '' : '/fail', log);
     if (!opts.skipScrape) await notifyAfterRun(ctx, { ok: summary.ok, trigger, sources, findings: findings.length }, addDays(today, -120));
     return summary;
   } catch (e) {
     const msg = e instanceof Error ? e.stack ?? e.message : String(e);
     log(`❌ הריצה נכשלה: ${msg}`);
     store.finishRun(runId, nowIso(), false, { error: msg });
-    await ping(config.healthcheckUrl, '/fail', log);
+    await ping(ctx, '/fail', log);
     throw e;
   }
 }
@@ -293,9 +310,10 @@ async function maybeSendDigest(ctx: AppContext, sources: SourceResult[], openAle
   if (res.sent.length) ctx.store.setKv('last_digest', today);
 }
 
-async function ping(url: string | undefined, suffix: string, log: (m: string) => void): Promise<void> {
+async function ping(ctx: AppContext, suffix: string, log: (m: string) => void): Promise<void> {
+  const url = ctx.config.healthcheckUrl;
   if (!url) return;
-  try { await fetch(url.replace(/\/$/, '') + suffix, { signal: AbortSignal.timeout(10_000) }); }
+  try { await safeRequest(url.replace(/\/$/, '') + suffix, { signal: AbortSignal.timeout(10_000), allowLan: ctx.config.integrations.allowLan }); }
   catch (e) { log(`healthcheck ping נכשל: ${e instanceof Error ? e.message : e}`); }
 }
 

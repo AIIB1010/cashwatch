@@ -4,6 +4,9 @@ import readline from 'node:readline/promises';
 import { createContext, runDaily, type AppContext } from './app.ts';
 import { configSchema, secretsSchema } from './config.ts';
 import { makeLogger } from './logger.ts';
+import { BACKUP_NAME } from './db.ts';
+import { restrictDataDir } from './dataAcl.ts';
+import { saveDiagnostic } from './diagnostics.ts';
 import { openSettings, Settings } from './settings.ts';
 import { loadOrCreateKey } from './crypto.ts';
 import { interactiveLogin } from './scrape/interactive.ts';
@@ -20,7 +23,13 @@ let log = (m: string) => console.log(`${new Date().toISOString().slice(11, 19)} 
 
 /** טוען את ההגדרות מה-DB (ומייבא פעם אחת מ-config.yaml/secrets.yaml אם קיימים) */
 function loadAll() {
-  const o = openSettings();
+  let o: ReturnType<typeof openSettings>;
+  try { o = openSettings(); }
+  catch (e) {
+    // התוכנה רצה בדרך כלל ברקע בלי חלון, ולכן הסיבה חייבת להישמר גם ביומן
+    makeLogger(path.resolve(process.env.CASHWATCH_DATA ?? 'data'))(`❌ ${e instanceof Error ? e.message : e}`);
+    throw e;
+  }
   if (o.imported) log('ℹ️  ייבאתי את ההגדרות מ-config.yaml / secrets.yaml. מעכשיו מנהלים אותן מדף ההגדרות בדשבורד.');
   const { config, secrets } = o.settings;
   const warnings: string[] = [];
@@ -31,15 +40,23 @@ function loadAll() {
 
 function realContext(): AppContext {
   const { settings, store, paths, warnings } = loadAll();
-  log = makeLogger(paths.dataDir);
+  log = makeLogger(paths.dataDir, () => settings.secrets);
   warnings.forEach((w) => log(`⚠️  ${w}`));
   return createContext({ settings, store, provider: new RealScrapeProvider(), dataDir: paths.dataDir, log: (m) => log(m) });
 }
 
 async function cmdServe() {
   const ctx = realContext();
-  startServer(ctx);
-  process.on('SIGTERM', () => process.exit(0));
+  const server = startServer(ctx);
+  const stop = () => { server.close(); ctx.settings?.dispose(); process.exit(0); };
+  process.once('SIGTERM', stop);
+  process.once('SIGINT', stop);
+  // פעם אחת לכל תיקייה: הרשאות Windows נשמרות, וקבצים חדשים יורשים אותן
+  if (process.platform === 'win32' && ctx.store.getKv('acl_applied') !== ctx.dataDir) {
+    const problem = await restrictDataDir(ctx.dataDir);
+    if (problem) { ctx.log(`⚠️ ${problem}`); ctx.settings?.warnings.push(problem); }
+    else ctx.store.setKv('acl_applied', ctx.dataDir);
+  }
 }
 
 async function cmdRun() {
@@ -77,16 +94,12 @@ async function cmdOtpSetup(id: string | undefined) {
   if (bank.provider !== 'oneZero') throw new Error(`אימות OTP חד-פעמי נתמך כרגע רק ב-oneZero (הספק של "${id}" הוא ${bank.provider}).`);
   const creds = settings.secrets.sources[id];
   if (!creds?.phoneNumber) throw new Error('חסר מספר טלפון בפרטי ההתחברות. הוסף אותו בדף ההגדרות בדשבורד.');
-  const lib = await import('israeli-bank-scrapers');
-  const scraper = lib.createScraper({ companyId: lib.CompanyTypes.oneZero, startDate: new Date() } as never);
-  const trig = await scraper.triggerTwoFactorAuth(creds.phoneNumber);
-  if (!trig.success) throw new Error(`שליחת קוד נכשלה: ${trig.errorMessage}`);
+  const verify = await new RealScrapeProvider().requestOtp(creds.phoneNumber);
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   const code = (await rl.question('הזן את קוד ה-SMS שקיבלת: ')).trim();
   rl.close();
-  const res = await scraper.getLongTermTwoFactorToken(code);
-  if (!res.success) throw new Error(`אימות נכשל: ${res.errorMessage}`);
-  settings.updateSecrets((sec) => { sec.sources[id] = { ...(sec.sources[id] ?? {}), otpLongTermToken: res.longTermTwoFactorAuthToken }; });
+  const token = await verify(code);
+  settings.updateSecrets((sec) => { sec.sources[id] = { ...(sec.sources[id] ?? {}), otpLongTermToken: token }; });
   log('✅ הטוקן נשמר (מוצפן). מעתה ההתחברות אוטומטית ללא SMS.');
 }
 
@@ -153,7 +166,7 @@ async function cmdBrowserLogin(id: string | undefined, urlArg: string | undefine
  * לא כותב ל-DB ולא שולח התראות – רק בודק שההתחברות וההתמשקות עובדות.
  */
 async function cmdTestConnection(target: string | undefined) {
-  const { config, secrets, warnings, paths } = loadAll();
+  const { config, secrets, warnings, paths, store } = loadAll();
   warnings.filter((w) => !w.includes('ערוץ התראות') && !w.includes('smtp')).forEach((w) => log(`⚠️  ${w}`));
   const all = [
     ...config.banks.map((b) => ({ kind: 'bank' as const, id: b.id, provider: b.provider, label: b.label })),
@@ -175,13 +188,13 @@ async function cmdTestConnection(target: string | undefined) {
     const out = await provider.scrape({
       sourceId: src.id, provider: src.provider, kind: src.kind, credentials: creds,
       startDate: new Date(Date.now() - 30 * 86_400_000), futureMonths: config.scraping.futureMonths, timeZone: config.timezone,
-      timeoutMs: config.scraping.attemptTimeoutSeconds * 1000, failureScreenshotDir: path.join(paths.dataDir, 'failures'),
+      timeoutMs: config.scraping.attemptTimeoutSeconds * 1000, saveDiagnostic: (kind, data) => { saveDiagnostic(store, paths.dataDir, src.id, kind, data); },
       profileDir: path.join(paths.dataDir, 'browser-profiles', src.id),
     }).catch((e) => ({ ok: false as const, errorType: 'EXCEPTION', errorMessage: e instanceof Error ? e.message : String(e) }));
     const secs = ((Date.now() - t0) / 1000).toFixed(1);
     if (!out.ok) {
       console.log(`❌ נכשל אחרי ${secs}ש׳: ${out.errorType} – ${out.errorMessage}`);
-      console.log(`   ${ERROR_HINTS[out.errorType] ?? 'הרץ שוב עם --show כדי לראות את הדפדפן, ובדוק data/failures/ לצילום מסך.'}`);
+      console.log(`   ${ERROR_HINTS[out.errorType] ?? 'הרץ שוב עם --show כדי לראות את הדפדפן, או פתח את צילום הכישלון בהגדרות.'}`);
       failed++;
       continue;
     }
@@ -199,12 +212,23 @@ async function cmdTestConnection(target: string | undefined) {
   process.exit(failed ? 1 : 0);
 }
 
+/** מפענח את הגיבוי שנשמר לפני ההצפנה. התוצאה היא מסד גלוי, ולכן זה קורה רק בפקודה מפורשת */
+async function cmdRestoreBackup() {
+  const { store, paths } = loadAll();
+  if (store.locked) throw new Error('המערכת נעולה בסיסמה. בטל את הנעילה בהגדרות לפני השחזור.');
+  const out = path.join(paths.dataDir, 'cashwatch-restored.db');
+  if (fs.existsSync(out)) throw new Error(`הקובץ כבר קיים: ${out}`);
+  fs.writeFileSync(out, store.openFile(path.join(paths.dataDir, BACKUP_NAME)), { mode: 0o600 });
+  store.close();
+  console.log(`✅ הגיבוי פוענח ל-${out}\n⚠️ הקובץ אינו מוצפן. מחק אותו בסיום.`);
+}
+
 const [cmd, arg] = process.argv.slice(2).filter((a) => a !== '--show');
 if (process.argv.includes('--show')) process.env.CASHWATCH_SHOW_BROWSER = '1';
 const commands: Record<string, () => Promise<void>> = {
   serve: cmdServe, run: cmdRun, 'check-config': cmdCheckConfig, 'test-notify': cmdTestNotify,
   mcp: async () => (await import('./mcp.ts')).runMcpStdio(),
-  'otp-setup': () => cmdOtpSetup(arg), 'test-connection': () => cmdTestConnection(arg), 'browser-login': () => cmdBrowserLogin(arg, process.argv[4]), demo: cmdDemo,
+  'otp-setup': () => cmdOtpSetup(arg), 'test-connection': () => cmdTestConnection(arg), 'browser-login': () => cmdBrowserLogin(arg, process.argv[4]), demo: cmdDemo, 'restore-backup': cmdRestoreBackup,
 };
 const fn = commands[cmd ?? 'serve'];
 if (!fn) { console.error(`פקודות: ${Object.keys(commands).join(' | ')}`); process.exit(1); }

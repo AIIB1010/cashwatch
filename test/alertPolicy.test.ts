@@ -18,7 +18,7 @@ test('email reminders are once per local day, while new and changed alerts still
 
 test('ignored alert stays hidden for the same state, but returns when changed or resolved and reappears', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-alert-'));
-  const store = new Store(path.join(dir, 't.db'));
+  const store = new Store(path.join(dir, 't.db'), Buffer.alloc(32, 1));
   const now = new Date().toISOString();
   store.upsertAlert(finding, now, true);
   assert.equal(store.ignoreAlert(finding.key), true);

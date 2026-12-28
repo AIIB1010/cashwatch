@@ -37,5 +37,9 @@
     "@types/nodemailer": "^8.0.2",
     "tsx": "^4.23.15",
     "typescript": "^5.9.0"
+  },
+  "overrides": {
+    "ws": "^8.23.4",
+    "basic-ftp": "^6.2.8"
   }
 }

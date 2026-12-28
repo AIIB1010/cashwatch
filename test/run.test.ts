@@ -19,7 +19,7 @@ function setup(failing: string[] = []) {
     alerts: { okDigest: 'never' },
   });
   const secrets = secretsSchema.parse({ sources: Object.fromEntries(['poalim', 'leumi', 'isracard-1', 'max-1'].map((i) => [i, { username: 'x', password: 'y' }])) });
-  const store = new Store(path.join(dir, 't.db'));
+  const store = new Store(path.join(dir, 't.db'), Buffer.alloc(32, 1));
   const today = todayIn(config.timezone);
   const D = demoDates(today);
   const dom = (d: string) => Number(d.slice(8, 10));

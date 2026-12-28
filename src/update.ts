@@ -168,7 +168,7 @@ export async function checkForUpdate(
       ...base,
       latest,
       available: compareVersions(latest, current) > 0,
-      releaseUrl: j.html_url,
+      releaseUrl: j.html_url?.startsWith(`https://github.com/`) ? j.html_url : undefined,
       notes: (j.body ?? '').replace(/CashWatch-Scraper-Version:\s*\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/i, '').trim().slice(0, 2000) || undefined,
       scraperBundledVersion: (j.body ?? '').match(/CashWatch-Scraper-Version:\s*(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/i)?.[1],
       assetUrl: exe && ALLOWED_HOSTS.test(exe.browser_download_url)

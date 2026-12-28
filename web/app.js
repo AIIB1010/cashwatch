@@ -1,268 +1,442 @@
-import { $, s, h, ils, dm, dmy, ago, api, avatar, icon, providerIcon } from './ui.js';
+import { $, s, h, fill, ils, money, dm, dmy, ago, plural, isFailed, api, send, waitJob, toast, feedback, act, btn, ask, table, emptyTable, icon, providerIcon } from './ui.js';
 import { renderSettings } from './settings.js';
+import { renderTxns, refreshTxns } from './txns.js';
+
 let state = null;
 let sig = '';
-const onDashboard = () => location.hash !== '#settings';
+const inSettings = () => location.hash.startsWith('#settings');
+const inTxns = () => location.hash.startsWith('#txns');
+const inDash = () => !inSettings() && !inTxns();
+const failing = (src) => isFailed(src) && !src.paused;
 
-/** טוען מצב. מרנדר מחדש רק כשהנתונים באמת השתנו (מונע הבהוב). */
+// ---------- נעילה ----------
 let lockDlg = null;
 /** מסך נעילה: מוצג כשהמערכת נעולה בסיסמה (פרטי ההתחברות לא נגישים עד שמזינים אותה) */
 function showLock() {
-  if (lockDlg?.isConnected) return;
-  const input = h('input', { type: 'password', autocomplete: 'current-password', placeholder: 'סיסמת הנעילה', style: 'width:100%' });
-  const err = h('p', { class: 'err', hidden: true });
-  const btn = h('button', { class: 'btn primary', type: 'submit' }, 'פתח');
-  lockDlg = h('dialog', { class: 'lock' }, h('form', { method: 'dialog', onsubmit: async (ev) => {
-    ev.preventDefault(); btn.disabled = true; err.hidden = true;
-    try { await api('/api/unlock', { method: 'POST', body: JSON.stringify({ passphrase: input.value }) }); lockDlg.remove(); lockDlg = null; await load(true); }
-    catch (e) { err.textContent = e.message; err.hidden = false; btn.disabled = false; input.select(); }
+  if (lockDlg) return;
+  const input = h('input', { id: 'lockPass', type: 'password', autocomplete: 'current-password', required: true, autofocus: true });
+  const fb = feedback();
+  const open = h('button', { class: 'btn primary', type: 'submit' }, 'פתיחה');
+  lockDlg = h('dialog', { class: 'compact', closedby: 'none', 'aria-labelledby': 'lockTitle' }, h('form', { method: 'dialog', class: 'stack', onsubmit: (ev) => {
+    ev.preventDefault();
+    act(open, async () => {
+      fb.say('', '');
+      try { await send('POST', '/api/unlock', { passphrase: input.value }); } catch (e) { input.select(); throw e; }
+      lockDlg.remove(); lockDlg = null;
+      route();
+    }, fb);
   } },
-    h('h3', {}, '🔒 CashWatch נעול'),
-    h('p', { class: 'muted small' }, 'הזן את סיסמת הנעילה כדי שהבדיקות האוטומטיות יחזרו לרוץ. עד אז המערכת לא מתחברת לבנקים. את הנתונים שכבר נאספו אפשר לראות.'),
-    input, err, h('div', { class: 'dlg-actions' }, h('span', { class: 'spacer' }), btn)));
+    h('h2', { id: 'lockTitle' }, 'CashWatch נעול'),
+    h('p', { class: 'muted small' }, 'הנתונים מוצפנים, והבדיקות האוטומטיות יחזרו לרוץ אחרי הזנת סיסמת הנעילה.'),
+    h('div', { class: 'fld' }, h('label', { for: 'lockPass' }, 'סיסמת הנעילה'), input), fb.el,
+    h('div', { class: 'actions' }, h('span', { class: 'spacer' }), open)));
   lockDlg.addEventListener('cancel', (e) => e.preventDefault());
+  // Esc חוזר סוגר דיאלוג גם כשחוסמים את cancel
+  lockDlg.addEventListener('close', () => lockDlg?.showModal());
   document.body.append(lockDlg);
   lockDlg.showModal();
-  input.focus();
 }
 
+// ---------- טעינה ורענון ----------
+/** ציור מחדש מוחק הקלדה ומזיז מיקוד, ולכן מחכים כשיש דיאלוג פתוח או שדה מלא. שדה סינון (data-keep) לא מצויר מחדש */
+const userBusy = () => !!document.querySelector('dialog[open]') || [...$('dashView').querySelectorAll('input:not([data-keep])')].some((i) => i.value !== '');
+
+/** טוען מצב ומצייר רק כשהנתונים השתנו (מונע הבהוב) */
 async function load(force = false) {
-  const next = await api('/api/state');
+  let next;
+  try { next = await api('/api/state'); } catch (e) { showOffline(e); throw e; }
+  $('offline').hidden = true;
+  if (next.locked) {
+    if (state) location.reload(); // השרת ננעל מחדש: מנקים מהמסך את הנתונים הקודמים
+    else showLock();
+    return next;
+  }
+  const prev = state;
+  state = next;
+  updateChrome();
+  // לפי מספר הריצה ולא רק לפי running: ריצה שכולה דילוגים נגמרת בין שתי בדיקות, והלחיצה הייתה נשארת בלי תשובה
+  const finished = (st) => st.runs.find((r) => r.finishedAt)?.id;
+  if (prev && !next.running && (prev.running || finished(prev) !== finished(next))) announceRun(prev);
   // דלי של 5 דקות בחתימה: כך הטקסטים היחסיים ("לפני X") מתעדכנים גם כשהנתונים עצמם לא השתנו
   const nextSig = JSON.stringify(next, (k, v) => (k === 'now' || k === 'progress' ? undefined : v)) + Math.floor(Date.now() / 300_000);
-  const changed = force || nextSig !== sig;
-  sig = nextSig;
-  state = next;
-  if (state.locked) showLock();
-  updateChrome();
-  if (changed && onDashboard()) renderDash();
-  return state;
+  if (inDash() && (force || (nextSig !== sig && !userBusy()))) { sig = nextSig; renderDash(); }
+  if (inTxns() && dataKey() !== txnsKey) { if (txnsKey) { txnsKey = dataKey(); refreshTxns(); } else showTxns(); }
+  return next;
 }
+
+/** מסך התנועות נטען מחדש רק כשנאספו נתונים, לא בכל רענון */
+const dataKey = () => JSON.stringify(state.sources.map((s) => [s.id, s.label, s.lastSuccessAt]));
+let txnsKey = '';
+function showTxns() {
+  renderTxns($('txnsView'), { state: () => state, addRecurring });
+  txnsKey = state ? dataKey() : '';
+}
+/** תנועה אחת מהבנק הופכת להצעה להוראה קבועה. המשתמש מאשר בטופס */
+function addRecurring(t) {
+  const text = t.description.trim();
+  openForm({ name: text.slice(0, 80), kind: t.amount > 0 ? 'income' : 'expense', accountId: t.sourceId, amount: Math.abs(t.amount), dayOfMonth: Number(t.date.slice(8, 10)), intervalMonths: 1,
+    match: text.slice(0, 60).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), tolerancePct: 10, graceDays: 4, active: true, note: '' }, { fresh: true });
+}
+
+function showOffline(e) {
+  const box = $('offline');
+  if (box.hidden) {
+    fill(box, h('div', { class: 'between' }, h('div', { class: 'grow' }, h('b', {}, e.message), state ? h('p', { class: 'small' }, `מוצגים הנתונים מ${ago(state.now)}.`) : null),
+      btn('ניסיון חוזר', 'small', () => tick(true))));
+    box.hidden = false;
+  }
+  $('statusPill').className = 'pill bad';
+  $('statusPill').textContent = 'אין קשר לתוכנה';
+}
+
+function announceRun(prev) {
+  if (prev.progress?.canceling) return toast('האיסוף נעצר.');
+  const done = state.runs[0]?.finishedAt ? state.runs[0].summary?.sources : null;
+  if (!done) return toast('האיסוף נפסק לפני שהסתיים. הסיבה מופיעה ביומן שבהגדרות.', 'bad');
+  if (done.length && done.every((x) => x.ok && x.skipped)) return toast('הנתונים כבר עדכניים. הם נאספו לפני פחות מ-20 דקות, והבנק מנתק מי שמתחבר שוב מהר מדי.');
+  const failed = done.filter((x) => !x.ok && !x.skipped).map((x) => state.sources.find((y) => y.id === x.sourceId)).filter(Boolean);
+  if (failed.length) toast(`האיסוף הסתיים, אבל לא הצליח אצל: ${failed.map((x) => x.label).join(', ')}. הסיבה מופיעה ב"מצב איסוף הנתונים".`, 'bad');
+  else toast('הנתונים עודכנו.');
+}
+
+let timer;
+/** לולאת רענון אחת: מהירה בזמן איסוף, איטית בשאר הזמן, ועוצרת כשהחלון מוסתר */
+async function tick(force = false) {
+  clearTimeout(timer);
+  if (document.hidden && state) return;
+  let wait = 60_000;
+  try { if ((await load(force)).running) wait = 3000; } catch { wait = 5000; }
+  clearTimeout(timer);
+  timer = setTimeout(tick, wait);
+}
+document.addEventListener('visibilitychange', () => tick());
+addEventListener('pageshow', (e) => { if (e.persisted) tick(); });
 
 function updateChrome() {
-  const { alerts } = state;
+  const { alerts, running, progress: prog } = state;
   const crit = alerts.filter((a) => a.severity === 'critical').length;
-  const pill = $('statusPill');
-  pill.className = 'pill ' + (crit ? 'bad' : alerts.length ? 'warn' : 'ok');
-  pill.textContent = crit ? `${crit} התראות דחופות` : alerts.length ? `${alerts.length} התראות` : 'הכול תקין';
-  const lastRun = state.runs[0];
-  $('lastRun').textContent = state.running ? 'בודק עכשיו…' : lastRun ? `עודכן ${ago(lastRun.finishedAt || lastRun.startedAt)}` : 'עוד לא הייתה ריצה';
-  $('runBtn').disabled = state.running;
-  $('runBtn').textContent = state.running ? 'בודק…' : 'רענן נתונים עכשיו';
-  const failedBtn = $('runFailedBtn');
-  failedBtn.disabled = state.running;
-  failedBtn.hidden = !state.sources.some((x) => x.lastError && (!x.lastSuccessAt || x.lastAttemptAt !== x.lastSuccessAt));
-  const prog = state.progress;
-  const active = prog ? Object.values(prog.items).find((i) => ['running', 'retry-wait', 'waiting'].includes(i.state)) : null;
-  const doneItems = prog ? Object.values(prog.items).filter((i) => ['done', 'skipped', 'failed'].includes(i.state)) : [];
-  $('runInfo').hidden = !state.running;
-  $('runInfo').textContent = !state.running ? '' : prog?.canceling ? 'מבטל…' : active ? `${active.label}: ${active.message ?? ''}` : doneItems.length ? doneItems.map((i) => `${i.label}: ${i.message ?? ''}`).join(' · ') : 'מתחיל…';
-  $('cancelBtn2').hidden = !state.running || !!prog?.canceling;
+  $('statusPill').className = `pill ${crit ? 'bad' : alerts.length ? 'warn' : 'ok'}`;
+  $('statusPill').textContent = crit ? plural(crit, 'התראה דחופה', 'התראות דחופות') : alerts.length ? plural(alerts.length, 'התראה אחת', 'התראות') : 'הכול תקין';
   $('version').textContent = state.version ? `גרסה ${state.version}` : '';
-  const ul = $('updateLink');
-  ul.hidden = !state.update;
-  if (state.update) ul.textContent = `⬆ גרסה ${state.update.latest} זמינה`;
-  const badge = $('bellBadge');
-  badge.hidden = alerts.length === 0;
-  badge.textContent = String(alerts.length);
+  $('bellBadge').hidden = !alerts.length;
+  $('bellBadge').textContent = alerts.length > 99 ? '99+' : String(alerts.length);
+  $('bellBtn').setAttribute('aria-label', alerts.length ? `התראות, ${alerts.length} פעילות` : 'התראות');
   $('bellBtn').classList.toggle('has-alerts', crit > 0);
+  $('updateLink').hidden = !state.update;
+  if (state.update) $('updateLink').textContent = `גרסה ${state.update.latest} זמינה`;
+
+  const live = state.sources.filter((x) => !x.paused);
+  $('runBtn').hidden = inSettings() || running || !live.length;
+  $('runFailedBtn').hidden = $('runBtn').hidden || !live.some(isFailed) || live.every(isFailed);
+  $('runBar').hidden = !running;
+  if (running) {
+    const items = Object.values(prog?.items ?? {});
+    const active = items.find((i) => ['running', 'retry-wait', 'waiting'].includes(i.state));
+    const done = items.filter((i) => ['done', 'skipped', 'failed'].includes(i.state)).length;
+    const text = prog?.canceling ? 'עוצר. מקור שכבר התחיל יסתיים קודם.'
+      : active ? `${active.label}: ${active.message ?? 'אוסף נתונים'}${done ? ` (${done} מתוך ${state.sources.length} הסתיימו)` : ''}` : 'מתחיל לאסוף נתונים…';
+    if ($('runInfo').textContent !== text) $('runInfo').textContent = text;
+    $('cancelRunBtn').hidden = !!prog?.canceling;
+  }
+  updateSubtitle();
+}
+function updateSubtitle() {
+  const run = state?.runs[0];
+  $('pageSub').textContent = inSettings() ? 'בנקים, כרטיסי אשראי, התראות והעדפות' : inTxns() ? 'כל מה שנאסף מהבנקים ומכרטיסי האשראי'
+    : !state ? '' : state.running ? 'אוסף נתונים עכשיו' : run ? `עודכן ${ago(run.finishedAt || run.startedAt)}` : 'עוד לא נאספו נתונים';
 }
 
+// ---------- התראות ----------
+let pendingJump = null;
+/** מעבר לאזור בלוח הבקרה, גם ממסך אחר */
+function jump(id) {
+  $('alertsDlg').close();
+  if (inDash()) return void document.getElementById(id)?.scrollIntoView();
+  pendingJump = id;
+  location.hash = '#';
+}
+/** מועד אחד של הוראה קבועה שלא צריך לחכות לו: יוצא מהתחזית ומההתראות */
+async function settle(id, date, on = true) {
+  await send(on ? 'POST' : 'DELETE', `/api/recurring/${id}/settle`, { date });
+  await load(true);
+  if (on) toast(`המועד ${dm(date)} סומן כטופל, ולא ייספר בתחזית.`, 'ok', () => settle(id, date, false));
+}
+const badPassword = (src) => /^(INVALID_PASSWORD|CHANGE_PASSWORD|ACCOUNT_BLOCKED)/.test(src?.lastError ?? '');
+const editLink = (src, text = 'עריכה') => h('a', { class: 'btn small', href: `#settings/${state.banks.some((b) => b.id === src.id) ? 'banks' : 'cards'}/${src.id}`, onclick: () => $('alertsDlg').close() }, text);
+/** רענון של מקור אחד. אחרי סיסמה שגויה אין רענון: ניסיון נוסף עלול לנעול את החשבון בבנק */
+const refreshSource = (src) => (!src || state.running || badPassword(src) ? null
+  : btn('רענון', 'small', async () => { $('alertsDlg').close(); await startRun({ source: src.id })(); }, { title: `אוסף עכשיו נתונים רק מ${src.label}` }));
+function alertActions(a) {
+  const [kind, id, date] = a.key.split(':');
+  if (kind === 'low-balance' || kind === 'no-balance') return btn('לחשבון', 'small', () => jump(`acc-${id}`));
+  if (kind === 'card-not-charged' || kind === 'card-mismatch') return btn('לחיובי האשראי', 'small', () => jump('cards'));
+  if (kind === 'stale-data') return refreshSource(state.sources.find((x) => x.id === id));
+  const it = kind.endsWith('-missing') && state.recurring.find((r) => String(r.id) === id);
+  return it ? [btn('סימון כטופל', 'small', async () => { await settle(it.id, date); renderAlertsList(); $('alertsClose').focus(); }, { title: 'מפסיק לחכות לתנועה הזו החודש. החודש הבא יחושב כרגיל' }),
+    btn('עריכת ההוראה', 'small', () => { $('alertsDlg').close(); openForm(it); })] : null;
+}
 function alertCard(a) {
   const [first, ...rest] = a.body.split('\n');
-  return h('div', { class: `alert ${a.severity}` }, h('div', { class: 'alert-ico' }, a.severity === 'info' ? 'i' : '!'),
-    h('div', { class: 'alert-body' }, h('b', {}, a.title), h('div', { class: 'small' }, first),
+  const failedSource = a.key.startsWith('scrape-failed:') ? state.sources.find((x) => x.id === a.key.slice('scrape-failed:'.length)) : null;
+  return h('div', { class: `alert ${a.severity}` }, h('span', { class: 'alert-ico', 'aria-hidden': 'true' }, a.severity === 'info' ? 'i' : '!'),
+    h('div', { class: 'alert-body' }, h('b', {}, a.title), h('p', { class: 'small' }, first),
       rest.length ? h('details', {}, h('summary', {}, 'פרטים'), h('pre', {}, rest.join('\n'))) : null,
-      a.key.startsWith('scrape-failed:') && state?.sources?.find((s) => s.id === a.key.slice('scrape-failed:'.length))?.failureScreenshotAvailable
-        ? h('a', { class: 'small', href: `/api/failures/${a.key.split(':')[1]}`, target: '_blank', rel: 'noopener' }, 'צילום מסך של הכישלון ↗') : null,
-      h('button', { class: 'btn small ghost', onclick: async () => {
-        try {
-          await api(`/api/alerts/${encodeURIComponent(a.key)}/ignore`, { method: 'POST', body: '{}' });
+      h('div', { class: 'cluster' },
+        failedSource ? editLink(failedSource, 'לטיפול בהגדרות') : alertActions(a),
+        failedSource?.failureScreenshotAvailable ? h('a', { class: 'btn small', href: `/api/failures/${failedSource.id}`, target: '_blank', rel: 'noopener' }, 'צילום מסך של הכשל') : null,
+        btn('התעלמות', 'small', async () => {
+          await send('POST', `/api/alerts/${encodeURIComponent(a.key)}/ignore`);
           await load(true);
           renderAlertsList();
-        } catch (e) { alert(e.message); }
-      } }, 'התעלם')));
+          $('alertsClose').focus();
+          toast('ההתראה הוסתרה.', 'ok', () => restoreAlert(a.key));
+        }, { title: 'ההתראה תחזור רק אם המצב ישתנה' }))));
 }
-
 function renderAlertsList() {
-  const list = $('alertsList');
-  list.replaceChildren(...(state.alerts.length ? state.alerts.map(alertCard) : [h('div', { class: 'empty' }, '🎉 אין התראות פעילות. הכול תקין.')]));
+  fill($('alertsList'), state.alerts.length ? state.alerts.map(alertCard) : h('p', { class: 'empty' }, 'אין התראות פעילות. הכול תקין.'));
+  const ignored = state.ignoredAlerts;
+  const past = h('div', { class: 'stack tight' });
+  const history = h('details', { ontoggle: async () => {
+    if (!history.open || past.children.length) return;
+    try {
+      const { alerts } = await api('/api/alerts/history');
+      fill(past, alerts.length ? h('ul', { class: 'plain small' }, alerts.map((x) => h('li', {}, h('b', {}, x.title), h('p', { class: 'muted' }, `הופיעה ${ago(x.firstSeen)}, נסגרה ${ago(x.resolvedAt)}`)))) : h('p', { class: 'muted small' }, 'עוד לא נסגרו התראות.'));
+    } catch (e) { history.open = false; toast(e.message, 'bad'); }
+  } }, h('summary', {}, 'התראות שנסגרו'), past);
+  fill($('alertsMore'), ignored.length ? h('details', keepOpen('ignored'), h('summary', {}, `התראות שהוסתרו (${ignored.length})`),
+    h('ul', { class: 'plain small' }, ignored.map((x) => h('li', { class: 'between' }, h('span', { class: 'grow' }, x.title), btn('החזרה', 'small', () => restoreAlert(x.key)))))) : null, history);
 }
-
+async function restoreAlert(key) {
+  await send('DELETE', `/api/alerts/${encodeURIComponent(key)}/ignore`);
+  await load(true);
+  renderAlertsList();
+}
 function openAlerts() {
+  if (!state) return;
   renderAlertsList();
   $('alertsDlg').showModal();
 }
 
+// ---------- לוח הבקרה ----------
+/** אזורים שהמשתמש פתח נשארים פתוחים גם אחרי ציור מחדש */
+const opened = new Set();
+const keepOpen = (key) => ({ open: opened.has(key), ontoggle: (e) => { if (e.target.open) opened.add(key); else opened.delete(key); } });
+
 function renderDash() {
-  const { analysis, alerts } = state;
-  $('horizonNote').textContent = `בדיקה לכל ירידה צפויה (חיובי אשראי, הוראות קבע, הוצאות והכנסות קבועות) ב-${analysis.horizonDays} הימים הקרובים · ${state.schedule.mode === 'auto' ? 'בדיקה אוטומטית פעם ביום, כשהמחשב דלוק' : `בדיקה אוטומטית ב-${state.schedule.times.join(', ')}`}`;
-  $('onboard').hidden = state.banks.length + state.cards.length > 0;
+  const empty = !state.banks.length && !state.cards.length;
+  $('boot').hidden = true;
+  $('onboard').hidden = !empty;
+  $('dashBody').hidden = empty;
+  if (empty) return;
+  $('horizonNote').textContent = `תחזית ל-${state.analysis.horizonDays} הימים הקרובים, לכל חשבון בנפרד. ${state.schedule.mode === 'auto' ? 'הבדיקה רצה לבד פעם ביום, כשהמחשב דלוק.' : `הבדיקה רצה לבד בשעות ${state.schedule.times.join(', ')}.`}`;
   renderHero();
   renderAccounts();
   renderCards();
   renderRecurring();
   renderSources();
+  if (pendingJump) { document.getElementById(pendingJump)?.scrollIntoView(); pendingJump = null; }
 }
 
 function tile(cls, ico, label, value, sub, onclick) {
-  return h('div', { class: `card tile ${cls}${onclick ? ' clickable' : ''}`, onclick, role: onclick ? 'button' : null, tabindex: onclick ? 0 : null },
-    h('div', { class: 'ico' }, icon(ico)), h('div', {}, h('div', { class: 'lbl' }, label), h('div', { class: 'val' }, value), h('div', { class: 'sub' }, sub || ' ')));
+  return h(onclick ? 'button' : 'div', { type: onclick ? 'button' : null, class: `card tile ${cls}`, onclick },
+    h('span', { class: 'ico' }, icon(ico)), h('span', {}, h('span', { class: 'lbl' }, label), h('span', { class: 'val' }, value), h('span', { class: 'sub' }, sub)));
 }
 
 function renderHero() {
   const accs = state.analysis.accounts.filter((a) => a.startBalance != null);
+  const showTotal = () => { location.hash = '#txns?source=banks'; };
   const n = state.alerts.length;
   const crit = state.alerts.some((a) => a.severity === 'critical');
-  const alertsTile = tile(n ? (crit ? 'bad' : 'warn') : 'good', 'bell', 'התראות פעילות', n ? String(n) : 'אין', n ? 'לחץ לצפייה' : 'הכול תקין', openAlerts);
-  if (!accs.length) return void $('hero').replaceChildren(alertsTile);
-  const total = accs.reduce((t, a) => t + a.startBalance, 0);
-  const debits = accs.flatMap((a) => a.events.filter((e) => e.amount < 0).map((e) => ({ a, e }))).sort((x, y) => (x.e.date < y.e.date ? -1 : x.e.date > y.e.date ? 1 : x.e.amount - y.e.amount));
-  const next = debits[0];
+  const alertsTile = tile(n ? (crit ? 'bad' : 'warn') : 'good', 'bell', 'התראות פעילות', n ? String(n) : 'אין', n ? 'לצפייה ברשימה' : 'הכול תקין', openAlerts);
+  if (!accs.length) return void fill($('hero'), alertsTile);
+  const next = accs.flatMap((a) => a.events.filter((e) => e.amount < 0)).sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : x.amount - y.amount))[0];
   const breach = accs.filter((a) => a.firstBreachDate).sort((a, b) => (a.firstBreachDate < b.firstBreachDate ? -1 : 1))[0];
-  const lowest = accs.reduce((w, a) => (!w || a.minBalance - a.alertBelow < w.minBalance - w.alertBelow ? a : w), null);
-  $('hero').replaceChildren(
-    tile('', 'wallet', 'סך יתרות בנק', ils(total), `${accs.length} חשבונות`),
-    next ? tile('', 'card', 'הירידה הקרובה', ils(Math.abs(next.e.amount)), `${dm(next.e.date)} · ${next.e.name}`) : tile('', 'card', 'הירידה הקרובה', '—', 'אין ירידות צפויות'),
-    breach ? tile('bad', 'down', 'מינוס צפוי', dm(breach.firstBreachDate), `${breach.label} · חסרים ${ils(breach.shortfall)}`)
-      : tile('good', 'down', 'אין חשש למינוס', 'בטוח', `הנמוכה ביותר ${ils(lowest.minBalance)} · ${lowest.label} ב-${dm(lowest.minDate)}`),
+  const lowest = accs.reduce((w, a) => (a.minBalance - a.alertBelow < w.minBalance - w.alertBelow ? a : w));
+  const missing = state.analysis.accounts.length - accs.length;
+  const goTo = (a) => () => document.getElementById(`acc-${a.accountId}`)?.scrollIntoView();
+  fill($('hero'),
+    tile('', 'wallet', 'סך יתרות בנק', money(accs.reduce((t, a) => t + a.startBalance, 0)), missing ? `ועוד ${plural(missing, 'חשבון אחד', 'חשבונות')} בלי יתרה` : plural(accs.length, 'חשבון אחד', 'חשבונות'), showTotal),
+    tile('', 'card', 'הירידה הקרובה', next ? money(Math.abs(next.amount)) : 'אין', next ? `${dm(next.date)} · ${next.name}` : 'אין ירידות צפויות', next ? goTo(next) : null),
+    breach ? tile('bad', 'down', 'מינוס צפוי', dm(breach.firstBreachDate), [`${breach.label}, חסרים `, money(breach.shortfall)], goTo(breach))
+      : tile('good', 'shield', 'היתרה הנמוכה הצפויה', money(lowest.minBalance), `${lowest.label}, ב-${dm(lowest.minDate)}`, goTo(lowest)),
     alertsTile);
 }
 
+function balanceEntry(a) {
+  const src = state.sources.find((x) => x.id === a.accountId);
+  if (!src?.lastSuccessAt) {
+    return h('div', { class: 'note' }, h('div', { class: 'between' },
+      h('div', { class: 'grow' }, h('b', {}, 'עדיין לא נאספו נתונים מהחשבון הזה'), h('p', { class: 'small' }, 'בהגדרות, לחיצה על "בדוק חיבור" תמשוך אותם.')),
+      h('a', { class: 'btn primary', href: '#settings/banks' }, 'להגדרות')));
+  }
+  const fb = feedback();
+  const amount = h('input', { id: `bal-${a.accountId}`, type: 'number', inputmode: 'decimal', step: '0.01', required: true });
+  const saveBalance = async (val) => { await send('PUT', `/api/settings/sources/${a.accountId}/balance`, { amount: Number(val) }); toast('היתרה נשמרה.'); await load(true); };
+  const save = h('button', { class: 'btn primary', type: 'submit' }, 'שמירה');
+  const hints = (src.balanceHints ?? []).filter((x, i, arr) => arr.findIndex((y) => y.value === x.value) === i);
+  return h('div', { class: 'note' },
+    h('div', {}, h('b', {}, 'הבנק לא החזיר יתרה'), h('p', { class: 'small' }, 'מזינים פעם אחת את היתרה שמופיעה באפליקציית הבנק, ומכאן היא תתעדכן לפי התנועות.')),
+    h('form', { class: 'cluster', onsubmit: (e) => { e.preventDefault(); act(save, () => saveBalance(amount.value), fb); } },
+      h('label', { for: amount.id, class: 'small' }, 'היתרה הנוכחית (₪)'), h('div', { style: 'flex:1 1 140px' }, amount), save),
+    hints.length ? h('div', { class: 'stack tight' }, h('p', { class: 'small' }, 'אלה הערכים שהבנק כן החזיר. אם אחד מהם הוא היתרה שלך, אפשר לבחור אותו:'),
+      h('div', { class: 'cluster' }, hints.map((x) => btn(ils(x.value), 'small', () => saveBalance(x.value), { title: x.from, fb })))) : null,
+    fb.el);
+}
+
 function renderAccounts() {
-  const box = $('accounts');
-  if (!state.analysis.accounts.length) return void box.replaceChildren();
-  box.replaceChildren(...state.analysis.accounts.map((a) => {
-    const bad = a.firstBreachDate;
-    const head = h('div', { class: 'acc-head' },
-      h('div', {}, h('div', { class: 'acc-id' }, providerIcon(state.banks.find((b) => b.id === a.accountId)?.provider, a.label), h('div', {}, h('div', { class: 'acc-name' }, a.label), h('div', { class: 'muted small' }, a.balanceAt ? `יתרה מ${ago(a.balanceAt)}` : 'אין נתוני יתרה'))),
-        h('div', { class: 'bal' + (a.startBalance != null && a.startBalance < 0 ? ' neg' : '') }, a.startBalance == null ? '—' : ils(a.startBalance))),
-      h('span', { class: 'tag ' + (a.startBalance == null ? 'neutral' : bad ? 'bad' : 'ok') }, a.startBalance == null ? 'אין נתונים' : bad ? `מינוס צפוי ב-${dm(a.firstBreachDate)}` : 'בטוח – אין מינוס צפוי'));
-    const kv = a.startBalance == null ? null : h('div', { class: 'kv' },
-      h('div', {}, h('span', { class: 'muted small' }, 'היתרה הנמוכה הצפויה'), h('b', { class: a.minBalance < a.alertBelow ? 'neg' : '', style: 'direction:ltr;display:inline-block' }, ils(a.minBalance)), ` · ${dm(a.minDate)}`),
-      bad ? h('div', {}, h('span', { class: 'muted small' }, 'להפקיד לפחות'), h('b', {}, ils(a.shortfall))) : null,
-      a.overdraftLimit ? h('div', {}, h('span', { class: 'muted small' }, 'מסגרת אוברדראפט'), ils(a.overdraftLimit)) : null);
-    const evs = a.events;
-    const outs = evs.filter((e) => e.amount < 0).slice(0, 4);
-    const debitList = a.startBalance == null || !outs.length ? null : h('div', { class: 'debits' }, h('h5', {}, 'הירידות הקרובות והיתרה אחריהן'),
-      outs.map((e) => h('div', { class: 'debit' + (e.balanceAfter != null && e.balanceAfter < a.alertBelow ? ' risk' : '') },
-        h('span', { class: 'd' }, dm(e.date)), h('span', {}, e.name, e.certainty === 'estimated' ? h('span', { class: 'tag warn', style: 'margin-inline-start:6px' }, 'הערכה') : null),
-        h('span', { class: 'amt' }, ils(e.amount)), h('span', { class: 'after' }, e.balanceAfter != null ? `יתרה אחרי ${ils(e.balanceAfter)}` : ''))));
-    const list = h('details', {}, h('summary', {}, `כל האירועים הצפויים (${evs.length})`),
-      evs.length ? h('div', { class: 'table-wrap' }, h('table', {},
-        h('thead', {}, h('tr', {}, ...['תאריך', 'אירוע', 'סכום', 'יתרה אחרי', ''].map((t) => h('th', {}, t)))),
-        h('tbody', {}, evs.map((e) => h('tr', {}, h('td', {}, dmy(e.date)), h('td', {}, e.name),
-          h('td', { class: 'num ' + (e.amount < 0 ? 'neg' : 'pos') }, ils(e.amount)),
-          h('td', { class: 'num' + (e.balanceAfter != null && e.balanceAfter < a.alertBelow ? ' neg' : '') }, e.balanceAfter != null ? ils(e.balanceAfter) : ''),
-          h('td', {}, e.certainty === 'estimated' ? h('span', { class: 'tag warn' }, 'הערכה') : e.certainty === 'assumed' ? h('span', { class: 'tag bad' }, 'טרם ירד') : null)))))) : h('div', { class: 'empty' }, 'אין אירועים צפויים'));
-    let noBal = null;
-    if (a.startBalance == null) {
-      const src = state.sources.find((x) => x.id === a.accountId);
-      if (!src?.lastSuccessAt) {
-        noBal = h('div', { class: 'banner' }, h('div', {}, h('b', {}, 'עדיין לא נאספו נתונים מהחשבון הזה'), h('span', { class: 'muted small' }, 'היכנס להגדרות ולחץ "בדוק חיבור" כדי למשוך נתונים.')), h('a', { class: 'btn primary', href: '#settings' }, 'להגדרות'));
-      } else {
-        const amount = h('input', { type: 'number', step: '0.01', placeholder: 'היתרה הנוכחית ₪', style: 'max-width:180px' });
-        const saveBalance = async (val, btn) => {
-          if (btn) btn.disabled = true;
-          try { await api(`/api/settings/sources/${a.accountId}/balance`, { method: 'PUT', body: JSON.stringify({ amount: Number(val) }) }); await load(true); } catch (e) { alert(e.message); if (btn) btn.disabled = false; }
-        };
-        const save = h('button', { class: 'btn primary', onclick: () => { if (amount.value !== '') saveBalance(amount.value, save); } }, 'שמור יתרה');
-        const hints = (src?.balanceHints ?? []).filter((x, i, arr) => arr.findIndex((y) => y.value === x.value) === i);
-        const hintBox = hints.length ? h('div', { style: 'margin-top:8px' }, h('div', { class: 'small muted' }, 'הבנק החזיר את הערכים האלה. אם אחד מהם הוא היתרה שמופיעה באפליקציית הבנק שלך, לחץ עליו:'),
-          h('div', { class: 'row-actions', style: 'flex-wrap:wrap;margin-top:6px' }, hints.map((x) => { const b = h('button', { class: 'btn', title: x.from, onclick: () => saveBalance(x.value, b) }, ils(x.value)); return b; }))) : null;
-        noBal = h('div', { class: 'banner', style: 'display:block' }, h('div', { class: 'row-between', style: 'flex-wrap:wrap;gap:10px' }, h('div', {}, h('b', {}, 'הבנק לא החזיר יתרה'), h('span', { class: 'muted small' }, 'הזן פעם אחת את היתרה הנוכחית (כמו באפליקציית הבנק). מכאן היא תתעדכן לבד לפי התנועות.')), h('div', { class: 'row-actions' }, amount, save)), hintBox);
-      }
-    }
-    return h('div', { class: 'card' }, head, noBal, kv, debitList, a.startBalance == null ? null : chart(a), list);
+  fill($('accounts'), state.analysis.accounts.map((a) => {
+    const known = a.startBalance != null;
+    const risky = (e) => e.balanceAfter != null && e.balanceAfter < a.alertBelow;
+    const outs = a.events.filter((e) => e.amount < 0).slice(0, 4);
+    const bank = state.banks.find((b) => b.id === a.accountId), src = state.sources.find((x) => x.id === a.accountId);
+    return h('article', { class: 'card acc', id: `acc-${a.accountId}`, 'aria-label': a.label },
+      h('div', { class: 'between' },
+        h('div', { class: 'acc-id' }, providerIcon(bank?.provider, a.label),
+          h('div', {}, h('h3', {}, a.label), h('p', { class: 'muted small' }, bank?.paused ? 'איסוף מושהה · ' : null, bank?.manualBalance ? 'יתרה ידנית · ' : null, a.balanceAt ? `עודכן ${ago(a.balanceAt)}` : 'אין נתוני יתרה'))),
+        h('div', { class: 'acc-sum' }, known ? h('div', { class: `bal${a.startBalance < 0 ? ' neg' : ''}` }, money(a.startBalance)) : null, h('span', { class: `tag ${!known ? '' : a.firstBreachDate ? 'bad' : 'ok'}` }, !known ? 'חסרה יתרה' : a.firstBreachDate ? `מינוס צפוי ב-${dm(a.firstBreachDate)}` : 'אין מינוס צפוי'))),
+      !known ? balanceEntry(a) : [
+        h('dl', { class: 'kv' },
+          h('div', {}, h('dt', {}, 'היתרה הנמוכה'), h('dd', { class: a.minBalance < a.alertBelow ? 'neg' : '' }, money(a.minBalance), h('span', { class: 'when' }, ` ב-${dm(a.minDate)}`))),
+          a.firstBreachDate ? h('div', {}, h('dt', {}, 'להפקיד לפחות'), h('dd', {}, money(a.shortfall))) : null,
+          a.overdraftLimit ? h('div', {}, h('dt', {}, 'מסגרת אוברדראפט'), h('dd', {}, money(a.overdraftLimit))) : null),
+        outs.length ? h('div', { class: 'debits' }, h('h4', {}, 'הירידות הקרובות'),
+          outs.map((e) => h('div', { class: `debit${risky(e) ? ' risk' : ''}` },
+            h('span', { class: 'd' }, dm(e.date)), h('span', {}, e.name, e.certainty === 'estimated' ? [' ', h('span', { class: 'tag warn' }, 'הערכה')] : null),
+            money(e.amount, true), h('span', { class: 'after' }, e.balanceAfter != null ? ['נשאר ', money(e.balanceAfter)] : null)))) : null,
+        chartBox(a)],
+      a.events.length ? h('details', keepOpen(`events:${a.accountId}`), h('summary', {}, `כל האירועים הצפויים (${a.events.length})`),
+        h('div', { class: 'table-wrap' }, table(h('table'), ['אירוע', 'תאריך', 'סכום', 'יתרה אחרי'], a.events.map((e) => ({ cells: [
+          h('span', { class: 'cluster' }, e.name, e.certainty === 'estimated' ? h('span', { class: 'tag warn' }, 'הערכה') : e.certainty === 'assumed' && !e.name.includes('טרם') ? h('span', { class: 'tag bad' }, 'טרם ירד') : null),
+          dmy(e.date), money(e.amount, true), e.balanceAfter != null ? h('span', { class: risky(e) ? 'neg' : '' }, money(e.balanceAfter)) : null] })))))
+        : known ? h('p', { class: 'muted small' }, 'אין אירועים צפויים בתקופה הזו.') : null,
+      h('div', { class: 'actions' }, h('a', { class: 'btn small', href: `#txns?source=${a.accountId}` }, 'תנועות'), refreshSource(src),
+        bank?.manualBalance ? btn('עדכון יתרה', 'small', () => openBalance(a)) : null, src ? editLink(src) : null));
   }));
 }
 
+// ---------- תיקון יתרה שהוזנה ידנית ----------
+function openBalance(a) {
+  $('balForm').dataset.id = a.accountId;
+  $('balTitle').textContent = `עדכון היתרה של ${a.label}`;
+  $('balInput').value = a.startBalance ?? '';
+  $('balErr').hidden = true;
+  $('balDlg').showModal();
+  $('balInput').select();
+}
+$('balForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  $('balErr').hidden = true;
+  act($('balSave'), async () => {
+    await send('PUT', `/api/settings/sources/${$('balForm').dataset.id}/balance`, { amount: Number($('balInput').value) });
+    $('balDlg').close();
+    toast('היתרה עודכנה.');
+    await load(true);
+  }, { say: (_k, text) => { if (!$('balDlg').open) return toast(text, 'bad'); $('balErr').textContent = text; $('balErr').hidden = false; } });
+});
+$('balCancel').onclick = () => $('balDlg').close();
+
+/** הגרף מצויר ברוחב האמיתי של המקום שלו, כדי שהטקסט לא יוקטן */
+function chartBox(a) {
+  if (a.timeline.length < 2) return null;
+  const box = h('div', { class: 'chart-box' });
+  let drawn = 0;
+  new ResizeObserver(([entry]) => {
+    const w = Math.round(entry.contentRect.width);
+    if (w && w !== drawn) { drawn = w; fill(box, chart(a, w)); }
+  }).observe(box);
+  return box;
+}
+
 let uid = 0;
-function chart(a) {
-  const W = Math.max(300, Math.min(640, document.documentElement.clientWidth - 64)), H = W < 480 ? 170 : 190, pl = 8, pr = 8, pt = 14, pb = 24;
+function chart(a, W) {
+  const H = 150, pl = 8, pr = 8, pt = 14, pb = 24;
   const pts = a.timeline;
+  const last = pts.length - 1;
   const vals = pts.map((p) => p.balance).concat([a.alertBelow]);
   let lo = Math.min(...vals), hi = Math.max(...vals);
   const pad = (hi - lo) * 0.12 || 500;
   lo -= pad; hi += pad;
-  const x = (i) => pl + (i / (pts.length - 1)) * (W - pl - pr); // ציר זמן משמאל לימין, כמקובל בתרשימים
+  const x = (i) => pl + (i / last) * (W - pl - pr); // ציר זמן משמאל לימין, כמקובל בתרשימים
   const y = (v) => pt + (1 - (v - lo) / (hi - lo)) * (H - pt - pb);
   // קו מדרגות
   let d = `M${x(0)},${y(pts[0].balance)}`;
-  for (let i = 1; i < pts.length; i++) d += ` H${x(i)} V${y(pts[i].balance)}`;
+  for (let i = 1; i <= last; i++) d += ` H${x(i)} V${y(pts[i].balance)}`;
   const area = d + ` V${y(lo)} H${x(0)} Z`;
   const id = `c${++uid}`;
   const yT = y(a.alertBelow);
-  const svg = s('svg', { class: 'chart', viewBox: `0 0 ${W} ${H}`, style: 'direction:ltr', role: 'img', 'aria-label': `תחזית יתרה ל${a.label}` },
+  const svg = s('svg', { class: 'chart', viewBox: `0 0 ${W} ${H}`, style: 'direction:ltr', role: 'img', 'aria-label': `תחזית היתרה של ${a.label}: היום ${ils(a.startBalance)}, הנמוכה ביותר ${ils(a.minBalance)} ב-${dm(a.minDate)}` },
     s('defs', {},
       s('clipPath', { id: `${id}a` }, s('rect', { x: 0, y: 0, width: W, height: yT })),
-      s('clipPath', { id: `${id}b` }, s('rect', { x: 0, y: yT, width: W, height: H })),
-      s('linearGradient', { id: `${id}g`, x1: 0, y1: 0, x2: 0, y2: 1 }, s('stop', { offset: '0%', style: 'stop-color:var(--accent);stop-opacity:.32' }), s('stop', { offset: '100%', style: 'stop-color:var(--accent);stop-opacity:0' })),
-      s('linearGradient', { id: `${id}r`, x1: 0, y1: 0, x2: 0, y2: 1 }, s('stop', { offset: '0%', style: 'stop-color:var(--bad);stop-opacity:.05' }), s('stop', { offset: '100%', style: 'stop-color:var(--bad);stop-opacity:.32' }))));
-  // רשת
+      s('clipPath', { id: `${id}b` }, s('rect', { x: 0, y: yT, width: W, height: H - yT })),
+      s('linearGradient', { id: `${id}g`, x1: 0, y1: 0, x2: 0, y2: 1 }, s('stop', { offset: '0%', style: 'stop-color:var(--accent);stop-opacity:.24' }), s('stop', { offset: '100%', style: 'stop-color:var(--accent);stop-opacity:0' }))));
   for (let k = 0; k <= 3; k++) {
-    const v = lo + ((hi - lo) * k) / 3;
-    svg.append(s('line', { x1: pl, x2: W - pr, y1: y(v), y2: y(v), stroke: 'var(--grid)', 'stroke-width': 1 }));
+    const gy = y(lo + ((hi - lo) * k) / 3);
+    svg.append(s('line', { x1: pl, x2: W - pr, y1: gy, y2: gy, stroke: 'var(--grid)' }));
   }
+  const halo = 'paint-order:stroke;stroke:var(--surface);stroke-width:5px;stroke-linejoin:round';
   svg.append(
     s('path', { d: area, fill: `url(#${id}g)`, 'clip-path': `url(#${id}a)` }),
-    s('path', { d: area, fill: `url(#${id}r)`, 'clip-path': `url(#${id}b)` }),
-    s('path', { d, fill: 'none', stroke: 'var(--accent)', 'stroke-width': 2.4, 'clip-path': `url(#${id}a)`, 'stroke-linejoin': 'round' }),
-    s('path', { d, fill: 'none', stroke: 'var(--bad)', 'stroke-width': 2.4, 'clip-path': `url(#${id}b)`, 'stroke-linejoin': 'round' }),
-    s('line', { x1: pl, x2: W - pr, y1: yT, y2: yT, stroke: 'var(--bad)', 'stroke-dasharray': '4 4', 'stroke-width': 1 }),
-    s('text', { x: W - pr, y: yT - 4, 'text-anchor': 'end' }, a.alertBelow === 0 ? 'גבול: ₪0' : `גבול: ${ils(a.alertBelow)}`));
-  // סימוני אירועים
-  pts.forEach((p, i) => { if (p.delta !== 0) svg.append(s('circle', { cx: x(i), cy: y(p.balance), r: 2.6, fill: p.delta < 0 ? 'var(--bad)' : 'var(--good)' })); });
-  // תוויות ציר X
-  const last = pts.length - 1;
-  const ticks = W < 480 ? [0, 12, 24, last] : [0, 7, 14, 21, 28, last];
-  ticks.filter((i, k, arr) => i <= last && arr.indexOf(i) === k && (i === last || last - i >= 4)).forEach((i) =>
-    svg.append(s('text', { x: x(i), y: H - 6, 'text-anchor': i === 0 ? 'start' : i === last ? 'end' : 'middle' }, i === 0 ? 'היום' : dm(pts[i].date))));
-  // נקודת שפל
+    s('path', { d, fill: 'none', stroke: 'var(--accent)', 'stroke-width': 2, 'clip-path': `url(#${id}a)`, 'stroke-linejoin': 'round' }),
+    s('path', { d, fill: 'none', stroke: 'var(--bad)', 'stroke-width': 2, 'clip-path': `url(#${id}b)`, 'stroke-linejoin': 'round' }),
+    s('line', { x1: pl, x2: W - pr, y1: yT, y2: yT, stroke: 'var(--bad)', 'stroke-dasharray': '4 4' }));
+  pts.forEach((p, i) => { if (p.delta !== 0) svg.append(s('circle', { cx: x(i), cy: y(p.balance), r: 3, fill: p.delta < 0 ? 'var(--bad)' : 'var(--good)' })); });
+  // ההילה בשכבה נפרדת: בטקסט אחד היא מכסה אותיות כשהכיוון מתחלף באמצע
+  for (const style of [halo, '']) svg.append(s('text', { x: W - pr, y: yT - 6, 'text-anchor': 'start', style: `direction:rtl;${style}` }, `גבול: ${ils(a.alertBelow)}`));
+  // תוויות ציר X: כמה שנכנס בלי חפיפה
+  const step = Math.max(1, Math.ceil(last / Math.max(1, Math.floor(W / 80))));
+  for (let i = 0; i <= last; i += step) {
+    if (i && i !== last && last - i < step * 0.8) break;
+    svg.append(s('text', { x: x(i), y: H - 6, 'text-anchor': i === 0 ? 'start' : i === last ? 'end' : 'middle' }, i === 0 ? 'היום' : dm(pts[i].date)));
+  }
+  if (last % step) svg.append(s('text', { x: x(last), y: H - 6, 'text-anchor': 'end' }, dm(pts[last].date)));
   const mi = pts.findIndex((p) => p.date === a.minDate);
-  if (mi >= 0) svg.append(s('circle', { cx: x(mi), cy: y(a.minBalance), r: 5, fill: 'none', stroke: a.minBalance < a.alertBelow ? 'var(--bad)' : 'var(--accent)', 'stroke-width': 2 }));
-  // מעבר עכבר/מגע
-  const cross = s('line', { y1: pt, y2: H - pb, stroke: 'var(--muted)', 'stroke-width': 1, visibility: 'hidden' });
-  const tip = s('text', { y: pt + 10, 'text-anchor': 'middle', style: 'fill:var(--text);font-size:12.5px;font-weight:700;paint-order:stroke;stroke:var(--surface);stroke-width:6px;stroke-linejoin:round', visibility: 'hidden' });
+  if (mi >= 0) svg.append(s('circle', { cx: x(mi), cy: y(a.minBalance), r: 6, fill: 'none', stroke: a.minBalance < a.alertBelow ? 'var(--bad)' : 'var(--accent)', 'stroke-width': 2 }));
+  const cross = s('line', { y1: pt, y2: H - pb, stroke: 'var(--muted)', visibility: 'hidden' });
+  const tip = s('text', { y: pt + 4, 'text-anchor': 'middle', style: `fill:var(--text);font-size:13px;font-weight:700;${halo}`, visibility: 'hidden' });
   svg.append(cross, tip);
   svg.addEventListener('pointermove', (ev) => {
     const r = svg.getBoundingClientRect();
     const vx = ((ev.clientX - r.left) / r.width) * W;
-    const i = Math.max(0, Math.min(pts.length - 1, Math.round(((vx - pl) / (W - pl - pr)) * (pts.length - 1))));
+    const i = Math.max(0, Math.min(last, Math.round(((vx - pl) / (W - pl - pr)) * last)));
     const cx = x(i);
     cross.setAttribute('x1', cx); cross.setAttribute('x2', cx); cross.setAttribute('visibility', 'visible');
     tip.textContent = `${dm(pts[i].date)}: ${ils(pts[i].balance)}`;
-    tip.setAttribute('x', Math.min(W - 60, Math.max(60, cx))); tip.setAttribute('visibility', 'visible');
+    tip.setAttribute('x', Math.min(W - 64, Math.max(64, cx))); tip.setAttribute('visibility', 'visible');
   });
   svg.addEventListener('pointerleave', () => { cross.setAttribute('visibility', 'hidden'); tip.setAttribute('visibility', 'hidden'); });
   return svg;
 }
 
 const CARD_STATE = {
-  upcoming: ['neutral', 'צפוי'], due: ['warn', 'אמור לרדת'], matched: ['ok', 'ירד ✓'], missing: ['bad', 'לא ירד!'], mismatch: ['warn', 'סכום שונה'],
+  upcoming: ['', 'צפוי'], due: ['warn', 'אמור לרדת'], matched: ['ok', 'ירד'], missing: ['bad', 'לא ירד'], mismatch: ['warn', 'סכום שונה'],
 };
+function chargeActions(c) {
+  const mark = (value) => async () => { await send('POST', '/api/card-charges/confirm', { ...c, state: value }); await load(true); };
+  if (c.manualConfirmed || c.manualNotPaid) {
+    return btn('ביטול הסימון', 'small', async () => { await send('DELETE', '/api/card-charges/confirm', c); await load(true); }, { title: 'החיוב יחזור לבדיקה אוטומטית' });
+  }
+  if (!['due', 'missing', 'mismatch'].includes(c.state)) return null;
+  return h('div', { class: 'cluster' },
+    btn('כבר ירד', 'small', mark('paid'), { title: 'רק אם ראית באתר הבנק שהחיוב ירד. אפשר לבטל.' }),
+    btn('לא ירד', 'small', mark('not-paid'), { title: 'אם בדקת באתר הבנק והחיוב עוד לא ירד. אפשר לבטל.' }));
+}
 function renderCards() {
-  const t = $('cardsTable');
   const rows = state.analysis.cardCharges;
+  if (!rows.length) return void emptyTable($('cardsTable'), state.cards.length ? 'אין חיובי אשראי קרובים.' : 'עוד לא נוספו כרטיסי אשראי. אפשר להוסיף אותם בהגדרות.');
   const bankLabel = new Map(state.banks.map((b) => [b.id, b.label]));
-  if (!rows.length) return void t.replaceChildren(h('tbody', {}, h('tr', {}, h('td', { class: 'empty' }, 'אין חיובי אשראי להצגה'))));
-  t.replaceChildren(
-    h('thead', {}, h('tr', {}, ...['תאריך חיוב', 'כרטיס', 'יורד מחשבון', 'סכום', 'עסקאות', 'סטטוס', 'פעולה'].map((x) => h('th', {}, x)))),
-    h('tbody', {}, rows.map((c) => {
-      const [cls, label] = CARD_STATE[c.state] || ['neutral', c.state];
-      return h('tr', {}, h('td', {}, dmy(c.date)), h('td', {}, c.label, c.cardRef ? ` ••${c.cardRef}` : ''), h('td', {}, bankLabel.get(c.fundingAccount) || c.fundingAccount),
-        h('td', { class: 'num neg' }, ils(c.amount)), h('td', {}, String(c.txnCount)),
-        h('td', {}, h('span', { class: `tag ${cls}` }, label), c.estimated ? h('span', { class: 'tag warn', title: 'כולל עסקאות שעדיין ממתינות לחיוב' }, ' הערכה') : null,
-          c.state === 'mismatch' ? h('span', { class: 'muted small' }, ` בבנק: ${ils(c.bankAmount)}`) : null,
-          c.matchedByAmount ? h('span', { class: 'muted small', title: 'שם החיוב בבנק היה שונה; ההתאמה נעשתה לפי סכום ותאריך' }, ' זוהה לפי סכום') : null),
-        h('td', {}, c.manualConfirmed || c.manualNotPaid
-          ? h('button', { class: 'btn small ghost', title: 'החזר את החיוב לבדיקה אוטומטית', onclick: async () => { await api('/api/card-charges/confirm', { method: 'DELETE', body: JSON.stringify(c) }); await load(true); } }, 'בטל סימון ידני')
-          : (c.state === 'due' || c.state === 'missing' || c.state === 'mismatch')
-            ? h('div', { class: 'row-actions' },
-              h('button', { class: 'btn small', title: 'סמן רק אם בדקת בדף הבנק שהחיוב כבר ירד', onclick: async () => { if (confirm('לסמן את החיוב ככזה שכבר ירד?')) { await api('/api/card-charges/confirm', { method: 'POST', body: JSON.stringify({ ...c, state: 'paid' }) }); await load(true); } } }, 'כבר ירד'),
-              h('button', { class: 'btn small ghost', title: 'סמן אם בדקת בדף הבנק והחיוב עדיין לא ירד', onclick: async () => { await api('/api/card-charges/confirm', { method: 'POST', body: JSON.stringify({ ...c, state: 'not-paid' }) }); await load(true); } }, 'לא ירד'))
-            : null));
-    })));
+  const actions = rows.map(chargeActions);
+  const withActions = actions.some(Boolean);
+  table($('cardsTable'), ['כרטיס', 'תאריך חיוב', 'סכום', 'מצב', 'יורד מחשבון', 'עסקאות', ...(withActions ? ['פעולה'] : [])], rows.map((c, i) => {
+    const [cls, label] = CARD_STATE[c.state] ?? ['', c.state];
+    const ref = c.cardRef && !c.label.includes(c.cardRef) ? h('span', { class: 'muted' }, ' ', h('span', { class: 'ltr' }, `••${c.cardRef}`)) : null;
+    return { cells: [h('span', {}, h('b', {}, c.label), ref), dmy(c.date), money(c.amount, true),
+      h('div', { class: 'cluster' }, h('span', { class: `tag ${cls}` }, label),
+        c.estimated ? h('span', { class: 'tag warn', title: 'כולל עסקאות שעדיין ממתינות לחיוב' }, 'הערכה') : null,
+        c.state === 'mismatch' ? h('span', { class: 'muted small' }, 'בבנק: ', money(c.bankAmount)) : null,
+        c.matchedByAmount ? h('span', { class: 'muted small', title: 'שם החיוב בבנק היה שונה, וההתאמה נעשתה לפי סכום ותאריך' }, 'זוהה לפי סכום') : null),
+      bankLabel.get(c.fundingAccount) || c.fundingAccount,
+      h('a', { href: `#txns?${new URLSearchParams({ source: c.sourceId, ref: c.cardRef ?? '', charge: c.date, ...(c.estimated ? { pending: '1' } : {}) })}` }, plural(c.txnCount, 'עסקה אחת', 'עסקאות')), ...(withActions ? [actions[i]] : [])] };
+  }));
 }
 
 function renderReviewBanner() {
@@ -270,206 +444,262 @@ function renderReviewBanner() {
   const b = $('reviewBanner');
   b.hidden = !pending.length;
   if (!pending.length) return;
-  b.replaceChildren(h('div', {}, h('b', {}, `זוהו ${pending.length} הוראות קבועות חדשות מההיסטוריה שלך`), h('span', { class: 'muted small' }, 'הן כבר נלקחות בחשבון בתחזית. בדוק שהן נכונות: לחץ על שורה כדי לערוך או למחוק.')),
-    h('button', { class: 'btn primary', onclick: async () => { await api('/api/recurring/approve-all', { method: 'POST', body: '{}' }); await load(true); } }, 'אשר הכול'));
+  fill(b, h('div', { class: 'between' }, h('div', { class: 'grow' }, h('b', {}, pending.length === 1 ? 'זוהתה הוראה קבועה חדשה' : `זוהו ${pending.length} הוראות קבועות חדשות`), h('p', { class: 'small' }, 'הן כבר נכללות בתחזית. כדי לתקן או למחוק אחת מהן, לוחצים על השם שלה בטבלה.')),
+    btn('אישור הכול', 'primary', async () => { await send('POST', '/api/recurring/approve-all'); toast('ההוראות אושרו.'); await load(true); })));
 }
 
-/** הרשימה נשארת פתוחה אחרי "התעלם" (המסך נבנה מחדש אחרי כל פעולה) */
-let nearOpen = false;
 function renderDetectInfo() {
   const d = state.detection;
   const box = $('detectInfo');
-  if (!d || !d.accounts.length) { box.hidden = true; return; }
   const noAuto = !state.recurring.some((r) => r.auto);
-  if (!d.needsHistory && !d.nearMisses.length && !noAuto) { box.hidden = true; return; }
-  box.hidden = false;
-  const lines = d.accounts.filter((a) => a.txnCount > 0).map((a) => `${a.label}: ${a.txnCount} תנועות, היסטוריה של ${a.historyDays} ימים`);
-  box.replaceChildren(
-    h('b', {}, d.needsHistory ? 'עוד אין מספיק היסטוריה כדי לזהות הוצאות והכנסות שחוזרות' : 'למה לא זוהו הוצאות חוזרות נוספות?'),
-    h('div', { class: 'small muted' }, lines.join(' · '), d.needsHistory ? ' · כדי לזהות דפוס צריך לפחות 3 חודשים. לחץ "סרוק היסטוריה" והמערכת תמשוך היסטוריה ארוכה מהבנק.' : ''),
-    d.nearMisses.length ? h('details', { open: nearOpen, ontoggle: (e) => { nearOpen = e.target.open; } }, h('summary', {}, `קבוצות שכמעט זוהו (${d.nearMisses.length})`),
-      h('div', { class: 'row-between' },
-        h('p', { class: 'small muted' }, 'אפשר להוסיף כל אחת כהוראה קבועה בעצמך (תוכל לתקן שם יום וסכום), או ללחוץ "התעלם" כדי שלא תוצג שוב.'),
-        h('button', { class: 'btn small ghost', onclick: async () => {
-          if (!confirm(`להתעלם מכל ${d.nearMisses.length} ההצעות? הן לא יוצגו שוב.`)) return;
-          await api('/api/recurring/dismiss', { method: 'POST', body: JSON.stringify({ keys: d.nearMisses.map((m) => m.key) }) }); await load(true);
-        } }, 'התעלם מכל ההצעות')),
+  box.hidden = !d?.accounts.length || (!d.needsHistory && !d.nearMisses.length && !noAuto);
+  if (box.hidden) return;
+  const dismiss = async (body) => { await send('POST', '/api/recurring/dismiss', body); await load(true); };
+  const lines = d.accounts.filter((a) => a.txnCount > 0).map((a) => `${a.label}: ${plural(a.txnCount, 'תנועה אחת', 'תנועות')} מתוך ${plural(a.historyDays, 'יום אחד', 'ימים')}`);
+  fill(box,
+    h('div', {}, h('b', {}, d.needsHistory ? 'צריך עוד היסטוריה כדי לזהות מה חוזר כל חודש' : d.nearMisses.length ? 'יש תנועות שאולי חוזרות, אבל לא בוודאות' : 'לא נמצאו עוד הוצאות והכנסות שחוזרות'),
+      h('p', { class: 'small', title: lines.join(' · ') || null }, d.needsHistory ? 'צריך לפחות 3 חודשים. "סרוק היסטוריה" ימשוך אותם מהבנק.' : lines.join(' · '))),
+    d.nearMisses.length ? h('details', keepOpen('near'), h('summary', {}, `הצעות להוספה (${d.nearMisses.length})`),
+      h('div', { class: 'between' }, h('p', { class: 'small grow' }, 'אפשר להוסיף הצעה כהוראה קבועה ולתקן בה יום וסכום, או להתעלם ממנה.'),
+        btn('התעלמות מהכול', 'small', async () => {
+          if (await ask('להתעלם מכל ההצעות?', `${plural(d.nearMisses.length, 'הצעה אחת', 'הצעות')} לא יוצגו שוב.`, 'התעלמות')) await dismiss({ keys: d.nearMisses.map((m) => m.key) });
+        })),
       h('ul', { class: 'small nearmiss' }, d.nearMisses.map((m) => h('li', {},
-        h('span', {}, h('b', {}, m.name), ` · ${m.kind === 'income' ? 'הכנסה' : 'הוצאה'} · `, h('bdi', {}, `כ-${ils(m.amount)}`), ` · ${m.occurrences} הופעות ב-${m.months} חודשים`, h('div', { class: 'muted' }, m.reason)),
-        h('span', { class: 'row-actions' },
-          h('button', { class: 'btn small', onclick: () => openForm({ name: m.name.replace(/\s*\(כ-.*$/, ''), kind: m.kind, accountId: m.accountId, amount: m.amount, dayOfMonth: m.day, intervalMonths: 1, match: m.match, tolerancePct: 40, graceDays: 4, active: true, note: 'נוספה ידנית מרשימת ההצעות' }, m.key) }, 'הוסף כהוראה קבועה'),
-          h('button', { class: 'btn small ghost', onclick: async () => { await api('/api/recurring/dismiss', { method: 'POST', body: JSON.stringify({ key: m.key }) }); await load(true); } }, 'התעלם')))))) : null);
+        h('div', {}, h('b', {}, m.name), ` · ${m.kind === 'income' ? 'הכנסה' : 'הוצאה'} · בערך `, money(m.amount), ` · ${plural(m.occurrences, 'הופעה אחת', 'הופעות')} ב-${plural(m.months, 'חודש אחד', 'חודשים')}`, h('p', { class: 'muted' }, m.reason)),
+        h('div', { class: 'cluster' },
+          btn('הוספה', 'small', () => openForm({ name: m.name.replace(/\s*\(כ-.*$/, ''), kind: m.kind, accountId: m.accountId, amount: m.amount, dayOfMonth: m.day, intervalMonths: 1, match: m.match, tolerancePct: 40, graceDays: 4, active: true, note: 'נוספה ידנית מרשימת ההצעות' }, { dismissKey: m.key })),
+          btn('התעלמות', 'small ghost', () => dismiss({ key: m.key }))))))) : null);
 }
 
+const recFilter = h('input', { type: 'search', 'data-keep': true, 'aria-label': 'חיפוש בהוראות הקבועות', placeholder: 'חיפוש לפי שם או חשבון', oninput: () => renderRecurring() });
+const recSum = h('p', { class: 'small grow', role: 'status' });
+$('recTools').append(recSum, h('div', { class: 'search' }, recFilter));
 function renderRecurring() {
   renderReviewBanner();
   renderDetectInfo();
-  const t = $('recTable');
+  const el = $('recTable');
+  // בחודש רגיל: הוראה דו-חודשית נספרת בחציה, וחד-פעמית לא נספרת
+  const monthly = (kind) => state.recurring.filter((r) => r.active && r.kind === kind && !(r.startDate && r.startDate === r.endDate) && !(r.endDate && r.endDate < state.today)).reduce((t, r) => t + r.amount / r.intervalMonths, 0);
+  $('recTools').hidden = !state.recurring.length;
+  fill(recSum, 'ממוצע לחודש: נכנסים ', money(monthly('income')), ', יוצאים ', money(monthly('expense')));
+  recFilter.parentElement.hidden = state.recurring.length < 8 && !recFilter.value;
+  if (!state.recurring.length) return void emptyTable(el, 'עוד אין הכנסות והוצאות קבועות. אפשר לסרוק את ההיסטוריה או להוסיף ידנית.');
   const bankLabel = new Map(state.banks.map((b) => [b.id, b.label]));
   const today = state.today;
   const info = (it) => {
     const occ = state.analysis.occurrences.filter((o) => o.itemId === it.id).sort((a, b) => (a.date < b.date ? -1 : 1));
-    const past = occ.filter((o) => o.date <= today).pop();
-    const next = occ.find((o) => o.date > today && o.state !== 'matched') || occ.find((o) => o.date > today);
-    return { past, next };
+    return { past: occ.filter((o) => o.date <= today).pop(), next: occ.find((o) => o.date > today && o.state !== 'matched') || occ.find((o) => o.date > today) };
   };
+  const words = recFilter.value.toLowerCase().split(/\s+/).filter(Boolean);
+  const items = state.recurring.filter((it) => { const text = `${it.name} ${bankLabel.get(it.accountId) ?? ''} ${it.kind === 'income' ? 'הכנסה' : 'הוצאה'} ${it.note}`.toLowerCase(); return words.every((w) => text.includes(w)); });
+  if (!items.length) return void emptyTable(el, 'אין הוראה קבועה שמתאימה לחיפוש.');
   const stateTag = (o, kind) => {
-    if (!o) return h('span', { class: 'muted' }, '—');
-    const map = { matched: ['ok', kind === 'income' ? 'נכנס ✓' : 'ירד ✓'], due: ['warn', 'ממתין'], missing: ['bad', kind === 'income' ? 'לא נכנס!' : 'לא ירד!'], upcoming: ['neutral', 'צפוי'] };
-    const [c, l] = map[o.state];
-    return h('span', {}, h('span', { class: `tag ${c}` }, l), h('span', { class: 'muted small' }, ` ${dm(o.date)}`));
+    if (!o) return null;
+    const map = { matched: ['ok', kind === 'income' ? 'נכנס' : 'ירד'], due: ['warn', 'ממתין'], missing: ['bad', kind === 'income' ? 'לא נכנס' : 'לא ירד'], upcoming: ['', 'צפוי'] };
+    const [cls, label] = o.manual ? ['', 'טופל'] : map[o.state] ?? ['', o.state];
+    return h('span', { class: 'cluster' }, h('span', { class: `tag ${cls}` }, label), h('span', { class: 'muted small' }, dm(o.date)),
+      ['due', 'missing'].includes(o.state) ? btn('סימון כטופל', 'small ghost', () => settle(o.itemId, o.date), { title: 'מפסיק לחכות לתנועה הזו החודש. החודש הבא יחושב כרגיל' }) : null);
   };
-  if (!state.recurring.length) return void t.replaceChildren(h('tbody', {}, h('tr', {}, h('td', { class: 'empty' }, 'עוד לא הוגדרו הוראות קבועות. לחץ "הוספה".'))));
-  t.replaceChildren(
-    h('thead', {}, h('tr', {}, ...['שם', 'סוג', 'חשבון', 'סכום', 'יום', 'מחזור אחרון', 'הבא'].map((x) => h('th', {}, x)))),
-    h('tbody', {}, state.recurring.map((it) => {
-      const { past, next } = info(it);
-      return h('tr', { class: 'clickable' + (it.active ? '' : ' inactive'), onclick: () => openForm(it) },
-        h('td', {}, it.name, (it.startDate && it.startDate === it.endDate) ? h('span', { class: 'tag neutral', style: 'margin-inline-start:6px' }, `חד-פעמי · ${dmy(it.startDate)}`) : it.intervalMonths > 1 ? h('span', { class: 'muted small' }, ` (כל ${it.intervalMonths} חו׳)`) : null,
-          it.auto ? h('span', { class: 'tag ' + (it.reviewed ? 'neutral' : 'warn'), style: 'margin-inline-start:6px' }, it.reviewed ? 'אוטומטי' : 'חדש – נא לאשר') : null),
-        h('td', {}, h('span', { class: 'tag ' + (it.kind === 'income' ? 'ok' : 'neutral') }, it.kind === 'income' ? 'הכנסה' : 'הוצאה')),
-        h('td', {}, bankLabel.get(it.accountId) || it.accountId),
-        h('td', { class: 'num ' + (it.kind === 'income' ? 'pos' : 'neg') }, ils(it.kind === 'income' ? it.amount : -it.amount)),
-        h('td', {}, String(it.dayOfMonth)), h('td', {}, stateTag(past, it.kind)),
-        h('td', {}, next ? dm(next.date) : '—'));
-    })));
+  table(el, ['שם', 'סכום', 'סוג', 'חשבון', 'יום בחודש', 'מחזור אחרון', 'הבא'], items.map((it) => {
+    const { past, next } = info(it);
+    const once = it.startDate && it.startDate === it.endDate;
+    const income = it.kind === 'income';
+    return { class: `clickable${it.active ? '' : ' inactive'}`, onclick: (e) => { if (!e.target.closest('button')) openForm(it); }, cells: [
+      h('div', { class: 'cluster' }, h('button', { type: 'button', class: 'link', title: 'עריכה', onclick: () => openForm(it) }, it.name),
+        once ? h('span', { class: 'tag' }, 'חד-פעמי') : it.intervalMonths > 1 ? h('span', { class: 'muted small' }, it.intervalMonths === 2 ? 'כל חודשיים' : `כל ${it.intervalMonths} חודשים`) : null,
+        !it.active ? h('span', { class: 'tag' }, 'לא פעיל') : it.auto && !it.reviewed ? [h('span', { class: 'tag warn' }, 'חדש'), btn('אישור', 'small ghost', async () => { await send('PUT', `/api/recurring/${it.id}`, it); await load(true); })] : null,
+        it.endDate && !once ? h('span', { class: 'muted small' }, `${it.endDate < today ? 'הסתיימה' : 'עד'} ${dmy(it.endDate)}`) : null),
+      money(income ? it.amount : -it.amount, true), income ? 'הכנסה' : 'הוצאה', bankLabel.get(it.accountId) || it.accountId,
+      once ? dmy(it.startDate) : it.dayOfMonth, stateTag(past, it.kind), next ? dm(next.date) : null] };
+  }));
 }
 
 function renderSources() {
-  const t = $('srcTable');
-  t.replaceChildren(
-    h('thead', {}, h('tr', {}, ...['מקור', 'ניסיון אחרון', 'הצלחה אחרונה', 'היסטוריה', 'מצב'].map((x) => h('th', {}, x)))),
-    h('tbody', {}, state.sources.map((src) => {
-      const failed = src.lastError && (!src.lastSuccessAt || src.lastAttemptAt > src.lastSuccessAt);
-      return h('tr', {}, h('td', {}, h('span', { class: 'src-name' }, providerIcon(src.provider, src.label), src.label), h('span', { class: 'muted small' }, ` · ${src.provider}`)), h('td', {}, ago(src.lastAttemptAt)), h('td', {}, ago(src.lastSuccessAt)),
-        h('td', {}, (src.attempts || []).length ? (src.attempts || []).map((a) => h('span', { class: 'dot ' + (a.ok ? 'ok' : 'bad'), title: `${ago(a.at)} · ${a.ok ? 'הצליח' : a.errorType}` })) : h('span', { class: 'muted small' }, '—')),
-        h('td', {}, failed ? h('span', {}, h('span', { class: 'tag bad' }, 'נכשל'), h('div', { class: 'small muted', style: 'white-space:pre-wrap;max-width:520px' }, src.lastError))
-          : src.lastSuccessAt ? h('span', { class: 'tag ok' }, 'תקין') : h('span', { class: 'tag neutral' }, 'טרם נאסף')));
-    })));
+  table($('srcTable'), ['מקור', 'מצב', 'הצלחה אחרונה', 'ניסיון אחרון', 'ניסיונות אחרונים', 'פעולות'], state.sources.map((src) => {
+    const tries = src.attempts || [];
+    const good = tries.filter((a) => a.ok).length;
+    return { cells: [h('span', { class: 'src-name' }, providerIcon(src.provider, src.label), h('b', {}, src.label)),
+      src.paused ? h('span', { class: 'tag' }, 'מושהה')
+        : isFailed(src) ? h('div', { class: 'stack tight', style: 'justify-items:start' }, h('span', { class: 'tag bad' }, 'נכשל'), h('p', { class: 'small muted', style: 'white-space:pre-line;max-width:52ch' }, src.lastError))
+        : src.lastSuccessAt ? h('span', { class: 'tag ok' }, 'תקין') : h('span', { class: 'tag' }, 'עוד לא נאסף'),
+      ago(src.lastSuccessAt), ago(src.lastAttemptAt),
+      tries.length ? h('span', { class: 'dots', role: 'img', 'aria-label': `${good} מתוך ${tries.length} הצליחו` }, tries.map((a) => h('span', { class: `dot ${a.ok ? 'ok' : 'bad'}`, title: `${ago(a.at)}: ${a.ok ? 'הצליח' : `נכשל (${a.errorType})`}` }))) : null,
+      h('div', { class: 'cluster' }, refreshSource(src), src.failureScreenshotAvailable && failing(src) ? h('a', { class: 'btn small', href: `/api/failures/${src.id}`, target: '_blank', rel: 'noopener' }, 'צילום הכשל') : null, editLink(src))] };
+  }));
+  renderRuns();
 }
 
-// ----- טופס הוראה קבועה -----
+const TRIGGERS = { auto: 'אוטומטי', manual: 'ידני', 'manual-one': 'רענון של מקור אחד', 'manual-failed': 'ניסיון חוזר', 'pre-debit': 'לפני חיוב אשראי', api: 'תוכנה אחרת', cli: 'שורת פקודה', demo: 'הדגמה' };
+const CHANNELS = { desktop: 'המסך', email: 'המייל', whatsapp: 'הוואטסאפ' };
+/** מה קרה בכל איסוף, כולל הודעות שלא יצאו. בלי זה כשל בשליחה נראה רק ביומן */
+function renderRuns() {
+  const label = new Map(state.sources.map((x) => [x.id, x.label]));
+  fill($('runsBox'), state.runs.length ? h('details', keepOpen('runs'), h('summary', {}, 'האיסופים האחרונים'), h('div', { class: 'card' }, h('div', { class: 'table-wrap' },
+    table(h('table'), ['מתי', 'סוג', 'תוצאה', 'הודעות'], state.runs.map((r) => {
+      const src = r.summary?.sources ?? [], bad = src.filter((x) => !x.ok && !x.skipped), ch = r.summary?.channels;
+      const lost = (ch?.failed ?? []).filter((x) => CHANNELS[x.name]);
+      return { cells: [h('span', { title: new Date(r.startedAt).toLocaleString('he-IL') }, ago(r.startedAt)), TRIGGERS[r.trigger] ?? r.trigger,
+        !r.finishedAt ? h('span', { class: 'tag' }, 'לא הסתיים') : bad.length ? h('span', { class: 'cluster' }, h('span', { class: 'tag bad' }, 'נכשל חלקית'), h('span', { class: 'small' }, bad.map((x) => label.get(x.sourceId) ?? x.sourceId).join(', ')))
+          : r.ok ? h('span', { class: 'tag ok' }, src.length && src.every((x) => x.skipped) ? 'כבר היה עדכני' : 'הצליח') : h('span', { class: 'tag bad' }, 'נכשל'),
+        lost.length ? h('span', { class: 'small neg' }, lost.map((x) => `ההודעה ל${CHANNELS[x.name]} לא נשלחה: ${x.error}`).join('\n')) : r.summary?.notified ? plural(r.summary.notified, 'נשלחה התראה אחת', 'התראות נשלחו') : null] };
+    }))))) : null);
+}
+
+// ---------- טופס הוראה קבועה ----------
 const dlg = $('dlg'), form = $('form');
 function syncOneTime() {
   const once = form.elements.oneTime.checked;
-  $('oneTimeBox').hidden = !once; $('dayBox').hidden = once; $('freqBox').hidden = once;
-  form.elements.dayOfMonth.required = !once; form.elements.oneTimeDate.required = once;
+  const months = !once && Number(form.elements.intervalMonths.value) > 1;
+  $('oneTimeBox').hidden = !once; $('anchorBox').hidden = !months;
+  for (const id of ['dayBox', 'freqBox', 'startBox', 'endBox']) $(id).hidden = once;
+  form.elements.anchorMonth.disabled = !months; form.elements.anchorMonth.required = months;
+  if (months && !form.elements.anchorMonth.value) form.elements.anchorMonth.value = state.today.slice(0, 7);
+  // שדה מוסתר ולא תקין חוסם שליחה בלי הסבר, ולכן הוא כבוי ולא רק מוסתר
+  form.elements.dayOfMonth.disabled = once;
+  form.elements.oneTimeDate.disabled = !once; form.elements.oneTimeDate.required = once;
 }
 form.elements.oneTime.addEventListener('change', syncOneTime);
-function openForm(it, dismissKey) {
+form.elements.intervalMonths.addEventListener('change', syncOneTime);
+// שדה לא תקין בתוך אזור סגור: פותחים אותו כדי שהדפדפן יוכל להצביע עליו
+form.addEventListener('invalid', (e) => { const d = e.target.closest('details'); if (d) d.open = true; }, true);
+
+/** המועד הקרוב של ההוראה, ומועדים שסומנו כטופלו, עם אפשרות לדלג או לבטל */
+function renderSkips(id) {
+  const occ = state.analysis.occurrences.filter((o) => o.itemId === id).sort((a, b) => (a.date < b.date ? -1 : 1));
+  const next = occ.find((o) => o.state !== 'matched'), done = occ.filter((o) => o.manual);
+  const change = (o, on) => async () => { await send(on ? 'POST' : 'DELETE', `/api/recurring/${id}/settle`, { date: o.date }); await load(true); renderSkips(id); };
+  const row = (text, action) => h('div', { class: 'between' }, h('span', { class: 'grow' }, text), action);
+  $('skipBox').hidden = !next && !done.length;
+  fill($('skipBox'), next ? row(`המועד הקרוב: ${dmy(next.date)}`, btn(next.date > state.today ? 'דילוג על המועד הזה' : 'סימון כטופל', 'small', change(next, true), { title: 'לא ייספר בתחזית. המועדים הבאים לא משתנים' })) : null,
+    done.map((o) => row(`${dmy(o.date)}: ${o.date > state.today ? 'דילוג' : 'טופל'}`, btn('ביטול הסימון', 'small', change(o, false)))));
+}
+
+/** fresh = הוראה חדשה שהטופס שלה מלא מראש. dismissKey = הצעה שתוסר מהרשימה אחרי השמירה */
+function openForm(it, { dismissKey, fresh = !!dismissKey } = {}) {
+  if (!state.banks.length) return toast('כדי להוסיף הוראה קבועה צריך קודם חשבון בנק.', 'bad');
   form.reset();
+  form.querySelectorAll('[data-extra]').forEach((o) => o.remove());
   form.dataset.dismissKey = dismissKey || '';
   $('formErr').hidden = true;
-  const sel = form.elements.accountId;
-  sel.replaceChildren(...state.banks.map((b) => h('option', { value: b.id }, b.label)));
-  $('dlgTitle').textContent = it && !dismissKey ? 'עריכת הוראה קבועה' : 'הוראה קבועה חדשה';
-  form.dataset.id = it && !dismissKey ? it.id : '';
-  $('delBtn').hidden = !it || !!dismissKey;
+  $('recMore').open = false;
+  const known = !it || state.banks.some((b) => b.id === it.accountId);
+  fill(form.elements.accountId, known ? null : h('option', { value: '' }, 'בחירת חשבון'), state.banks.map((b) => h('option', { value: b.id }, b.label)));
+  const edit = it && !fresh;
+  $('dlgTitle').textContent = edit ? 'עריכת הוראה קבועה' : 'הוראה קבועה חדשה';
+  form.dataset.id = edit ? it.id : '';
+  $('delBtn').hidden = $('dupBtn').hidden = !edit;
+  $('skipBox').hidden = true;
+  if (edit) renderSkips(it.id);
   if (it) {
-    for (const k of ['name', 'kind', 'accountId', 'amount', 'dayOfMonth', 'intervalMonths', 'match', 'tolerancePct', 'graceDays', 'note']) form.elements[k].value = it[k] ?? '';
+    for (const k of ['name', 'kind', 'amount', 'dayOfMonth', 'match', 'graceDays', 'note']) form.elements[k].value = it[k] ?? '';
+    form.elements.accountId.value = known ? it.accountId : '';
+    // ערך שלא ברשימה (נקבע בזיהוי אוטומטי) נוסף אליה, אחרת השמירה הייתה מאפסת אותו
+    for (const [k, text] of [['intervalMonths', (v) => `כל ${v} חודשים`], ['tolerancePct', (v) => `עד ${v}%`]]) {
+      const sel = form.elements[k];
+      if (![...sel.options].some((o) => o.value === String(it[k]))) sel.append(h('option', { value: it[k], 'data-extra': true }, text(it[k])));
+      sel.value = String(it[k]);
+    }
     form.elements.active.checked = it.active;
-    form.dataset.anchor = it.anchorMonth || '';
-    const once = !!(it.startDate && it.endDate && it.startDate === it.endDate);
+    const once = !!(it.startDate && it.startDate === it.endDate);
     form.elements.oneTime.checked = once;
     form.elements.oneTimeDate.value = once ? it.startDate : '';
-  } else form.dataset.anchor = '';
+    form.elements.startDate.value = once ? '' : it.startDate ?? '';
+    form.elements.endDate.value = once ? '' : it.endDate ?? '';
+    form.elements.anchorMonth.value = it.anchorMonth ?? '';
+  }
   syncOneTime();
   dlg.showModal();
 }
-form.addEventListener('submit', async (ev) => {
+form.addEventListener('submit', (ev) => {
   ev.preventDefault();
   const f = form.elements;
   const body = {
     name: f.name.value, kind: f.kind.value, accountId: f.accountId.value, amount: Number(f.amount.value), dayOfMonth: Number(f.dayOfMonth.value),
-    intervalMonths: Number(f.intervalMonths.value), anchorMonth: form.dataset.anchor || null, match: f.match.value.trim() || null,
-    tolerancePct: Number(f.tolerancePct.value), graceDays: Number(f.graceDays.value), active: f.active.checked, startDate: null, endDate: null, note: f.note.value,
+    intervalMonths: Number(f.intervalMonths.value), anchorMonth: Number(f.intervalMonths.value) > 1 ? f.anchorMonth.value : null, match: f.match.value.trim() || null,
+    tolerancePct: Number(f.tolerancePct.value), graceDays: Number(f.graceDays.value), active: f.active.checked, startDate: f.startDate.value || null, endDate: f.endDate.value || null, note: f.note.value,
   };
   if (f.oneTime.checked) {
     // חד-פעמי = אירוע אחד בדיוק: תאריך התחלה = תאריך סיום = התאריך שנבחר
     const d = f.oneTimeDate.value;
     Object.assign(body, { startDate: d, endDate: d, dayOfMonth: Number(d.slice(8, 10)), intervalMonths: 1, anchorMonth: null });
   }
-  try {
-    const id = form.dataset.id;
-    await api(id ? `/api/recurring/${id}` : '/api/recurring', { method: id ? 'PUT' : 'POST', body: JSON.stringify(body) });
-    if (form.dataset.dismissKey) await api('/api/recurring/dismiss', { method: 'POST', body: JSON.stringify({ key: form.dataset.dismissKey }) });
+  $('formErr').hidden = true;
+  act($('saveBtn'), async () => {
+    const { id, dismissKey } = form.dataset;
+    await send(id ? 'PUT' : 'POST', id ? `/api/recurring/${id}` : '/api/recurring', body);
     dlg.close();
-    await load();
-  } catch (e) { $('formErr').textContent = e.message; $('formErr').hidden = false; }
+    toast('נשמר.');
+    if (dismissKey) await send('POST', '/api/recurring/dismiss', { key: dismissKey });
+    await load(true);
+  }, { say: (_kind, text) => { if (!dlg.open) return toast(text, 'bad'); $('formErr').textContent = text; $('formErr').hidden = false; } });
 });
 $('cancelBtn').onclick = () => dlg.close();
 $('addBtn').onclick = () => openForm(null);
-$('delBtn').onclick = async () => {
-  if (!confirm('למחוק את ההוראה הקבועה?')) return;
-  await api(`/api/recurring/${form.dataset.id}`, { method: 'DELETE' });
-  dlg.close(); await load();
+$('dupBtn').onclick = () => {
+  const it = state.recurring.find((r) => String(r.id) === form.dataset.id);
+  dlg.close();
+  if (it) openForm({ ...it, name: `${it.name.slice(0, 73)} (עותק)` }, { fresh: true });
 };
+// מחיקה שאפשר לבטל לא צריכה שאלת אישור
+$('delBtn').onclick = (e) => act(e.currentTarget, async () => {
+  const it = state.recurring.find((r) => String(r.id) === form.dataset.id);
+  await send('DELETE', `/api/recurring/${form.dataset.id}`);
+  dlg.close();
+  toast(`"${it?.name ?? 'ההוראה'}" נמחקה.`, 'ok', it ? async () => { await send('POST', '/api/recurring', it); await load(true); } : undefined);
+  await load(true);
+});
 
-$('runBtn').onclick = async () => {
-  $('runBtn').disabled = true;
-  try { await api('/api/run', { method: 'POST', body: '{}' }); } catch (e) { alert(e.message); }
-  const poll = async () => { const st = await load(); if (st.running) setTimeout(poll, 3000); };
-  setTimeout(poll, 1500);
-};
-$('runFailedBtn').onclick = async () => {
-  const b = $('runFailedBtn'); b.disabled = true;
-  try { await api('/api/run', { method: 'POST', body: JSON.stringify({ failedOnly: true }) }); } catch (e) { alert(e.message); }
-  const poll = async () => { const st = await load(); if (st.running) setTimeout(poll, 3000); };
-  setTimeout(poll, 1500);
-};
+// ---------- פעולות ----------
+const startRun = (body) => async () => { await send('POST', '/api/run', body); await tick(); };
+$('runBtn').onclick = (e) => act(e.currentTarget, startRun({}));
+$('runFailedBtn').onclick = (e) => act(e.currentTarget, startRun({ failedOnly: true }));
+$('cancelRunBtn').onclick = (e) => act(e.currentTarget, async () => { await send('POST', '/api/run/cancel'); await tick(); });
 
-let rt; addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => state && onDashboard() && renderAccounts(), 200); });
-
-$('detectBtn').onclick = async () => {
-  const b = $('detectBtn');
-  b.disabled = true;
+$('detectBtn').onclick = (e) => act(e.currentTarget, async () => {
+  const say = (kind, text) => { const m = $('detectMsg'); m.hidden = !text; m.className = `msg ${kind}`; m.textContent = text; };
+  const found = (n) => (n ? `נמצאו ${plural(n, 'הוראה קבועה חדשה אחת', 'הוראות קבועות חדשות')}.` : 'לא נמצאו הוראות קבועות חדשות.');
   try {
     if (state.detection?.needsHistory) {
       // אין מספיק היסטוריה: מושכים אותה מהבנקים (כמה דקות), ואז מזהים
-      b.textContent = 'מושך היסטוריה…';
-      const { jobId } = await api('/api/recurring/backfill', { method: 'POST', body: '{}' });
-      for (;;) {
-        const j = await api(`/api/jobs/${jobId}`);
-        $('detectInfo').hidden = false;
-        $('detectInfo').textContent = j.state === 'running' ? `מושך היסטוריה מהבנקים… ${j.message ?? ''} (יכול לקחת כמה דקות)` : '';
-        if (j.state !== 'running') {
-          if (j.state === 'error') throw new Error(j.error);
-          b.textContent = j.result.added ? `נמצאו ${j.result.added} חדשות` : 'לא נמצאו חדשות';
-          break;
-        }
-        await new Promise((r) => setTimeout(r, 2500));
-      }
+      say('', 'מושך היסטוריה מהבנקים. זה יכול לקחת כמה דקות.');
+      const { jobId } = await send('POST', '/api/recurring/backfill');
+      const j = await waitJob(jobId, (x) => { if (x.message) say('', x.message); });
+      if (j.state === 'error') throw new Error(j.error);
+      const partial = j.result.failed + j.result.skipped;
+      say(partial ? '' : 'ok', found(j.result.added) + (partial ? ` ${plural(partial, 'בנק אחד', 'בנקים')} לא נסרקו, והסיבה מופיעה ב"מצב איסוף הנתונים".` : ''));
     } else {
-      b.textContent = 'סורק…';
-      const r = await api('/api/recurring/detect', { method: 'POST', body: '{}' });
-      b.textContent = r.added ? `נמצאו ${r.added} חדשות` : 'לא נמצאו חדשות';
+      say('', 'סורק…');
+      say('ok', found((await send('POST', '/api/recurring/detect')).added));
     }
     await load(true);
-  } catch (e) { b.textContent = 'שגיאה'; alert(e.message); }
-  setTimeout(() => { b.disabled = false; b.textContent = 'סרוק היסטוריה'; }, 3000);
-};
+  } catch (err) { say('bad', err.message); }
+});
 
 $('bellBtn').onclick = openAlerts;
-$('cancelBtn2').onclick = async () => { $('cancelBtn2').disabled = true; try { await api('/api/run/cancel', { method: 'POST', body: '{}' }); await load(); } catch (e) { alert(e.message); } $('cancelBtn2').disabled = false; };
-$('statusPill').style.cursor = 'pointer';
 $('statusPill').onclick = openAlerts;
 $('alertsClose').onclick = () => $('alertsDlg').close();
+$('skip').onclick = () => $('pageTitle').focus();
 
+// ---------- ניווט ----------
+let shown = null;
 function route() {
-  const settings = location.hash === '#settings';
-  $('dashView').hidden = settings;
+  const settings = inSettings(), txns = inTxns();
+  const view = settings ? 'settings' : txns ? 'txns' : 'dash';
+  const moved = shown !== view;
+  $('dashView').hidden = view !== 'dash';
+  $('txnsView').hidden = !txns;
   $('settingsView').hidden = !settings;
-  $('navDash').classList.toggle('active', !settings);
-  $('navSettings').classList.toggle('active', settings);
-  $('pageTitle').textContent = settings ? 'הגדרות' : 'לוח בקרה';
-  $('pageSub').textContent = settings ? 'בנקים, כרטיסי אשראי, התראות והעדפות' : '';
-  $('runBtn').hidden = settings;
-  $('runInfo').hidden = settings || !state?.running;
-  document.body.classList.add('anim');
-  setTimeout(() => document.body.classList.remove('anim'), 700);
-  if (settings) renderSettings($('settingsView')).catch((e) => { $('settingsView').textContent = e.message; });
-  load(true).catch((e) => { $('statusPill').textContent = 'שגיאה בטעינה'; console.error(e); });
+  for (const [id, on] of [['navDash', view === 'dash'], ['navTxns', txns], ['navSettings', settings]]) { if (on) $(id).setAttribute('aria-current', 'page'); else $(id).removeAttribute('aria-current'); }
+  $('pageTitle').textContent = settings ? 'הגדרות' : txns ? 'תנועות' : 'לוח בקרה';
+  document.title = `${$('pageTitle').textContent} · CashWatch`;
+  if (moved && shown) { scrollTo({ top: 0, behavior: 'instant' }); $('pageTitle').focus({ preventScroll: true }); }
+  const first = !shown;
+  shown = view;
+  if (settings) renderSettings($('settingsView'), location.hash.split('/')[1], moved, location.hash.split('/')[2]);
+  if (txns) showTxns();
+  updateSubtitle();
+  if (!moved && !first && settings) return;
+  tick(true);
 }
 addEventListener('hashchange', route);
 route();
-setInterval(() => { if (!dlg.open && !$('alertsDlg').open) load().catch(() => {}); }, 60000);

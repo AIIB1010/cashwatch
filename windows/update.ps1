@@ -75,7 +75,7 @@ try {
     # Its profile is unique to this CashWatch installation, so close only that window tree.
     $appProfile = Join-Path $Root 'data\app-window'
     $appWindows = @(Get-CimInstance Win32_Process | Where-Object {
-        $_.Name -match '^(msedge|chrome)\.exe$' -and $_.CommandLine -and
+        $_.Name -match '^(msedge|chrome|brave|vivaldi|opera)\.exe$' -and $_.CommandLine -and
         $_.CommandLine -like "*$appProfile*" -and $_.CommandLine -like '*--app=http://localhost*'
     })
     if ($appWindows.Count -eq 0) {

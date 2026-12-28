@@ -8,26 +8,32 @@ $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $port = 8080
 $url  = "http://localhost:$port"
 
-# מופע יחיד: אם כבר רץ – רק פותחים את הדשבורד
-$mutex = New-Object System.Threading.Mutex($false, 'Local\CashWatchTray')
-if (-not $mutex.WaitOne(0, $false)) { Start-Process $url; exit }
-
 function Test-Server {
   try { $c = New-Object Net.Sockets.TcpClient; $c.Connect('127.0.0.1', $port); $c.Close(); return $true } catch { return $false }
 }
-function Open-Dashboard {
+function Open-Dashboard([string]$hash = '') {
+  $target = if ($hash) { "$url/$hash" } else { $url }
   # חלון "אפליקציה" נקי (בלי לשוניות/כתובת) עם פרופיל נפרד; אם אין Edge/Chrome – דפדפן ברירת המחדל
   $appProfile = Join-Path $root 'data\app-window'
   $candidates = @(
     "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
     "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
     "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe",
-    "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe"
+    "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
+    "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe",
+    "$env:ProgramFiles\BraveSoftware\Brave-Browser\Application\brave.exe",
+    "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\Application\brave.exe",
+    "$env:LOCALAPPDATA\Vivaldi\Application\vivaldi.exe",
+    "$env:LOCALAPPDATA\Programs\Opera\opera.exe"
   )
   $b = $candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
-  if ($b) { Start-Process $b -ArgumentList "--app=$url", "--user-data-dir=`"$appProfile`"", '--window-size=1320,900', '--no-first-run', '--no-default-browser-check' }
-  else { Start-Process $url }
+  if ($b) { Start-Process $b -ArgumentList "--app=$target", "--user-data-dir=`"$appProfile`"", '--window-size=1320,900', '--no-first-run', '--no-default-browser-check' }
+  else { Start-Process $target }
 }
+
+# מופע יחיד: אם כבר רץ – רק פותחים את חלון הדשבורד
+$mutex = New-Object System.Threading.Mutex($false, 'Local\CashWatchTray')
+if (-not $mutex.WaitOne(0, $false)) { Open-Dashboard; exit }
 
 $rt = Join-Path $root 'runtime'
 $bundled = Test-Path (Join-Path $rt 'node.exe')
@@ -93,7 +99,7 @@ $open = $menu.Items.Add('פתח את CashWatch')
 $open.Font = New-Object System.Drawing.Font($open.Font, [System.Drawing.FontStyle]::Bold)
 $open.add_Click({ Open-Dashboard })
 $settings = $menu.Items.Add('הגדרות')
-$settings.add_Click({ Start-Process "$url/#settings" })
+$settings.add_Click({ Open-Dashboard '#settings' })
 $refresh = $menu.Items.Add('רענן נתונים עכשיו')
 $refresh.add_Click({
   try {

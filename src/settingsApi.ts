@@ -3,18 +3,25 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import express, { type Request, type Response } from 'express';
 import { z } from 'zod';
-import { computeAnalysis, isRunning, type AppContext } from './app.ts';
+import { computeAnalysis, isRunning, pausedSources, type AppContext } from './app.ts';
 import { PROVIDERS, providerById } from './providers.ts';
 import { buildChannel, buildAlertMessage, dispatchWithWhatsAppDailyCap, type ChannelType } from './notify/channels.ts';
-import { currentFailureScreenshot } from './scrape/failureScreenshot.ts';
+import { balanceHints, deleteDiagnostics, hasFailureScreenshot, legacyDiagnosticFiles, readDiagnostic } from './diagnostics.ts';
 import { addDays, todayIn } from './engine/dates.ts';
 import { detectAndFile } from './patterns.ts';
 import { deleteLegacySecretsFile, legacySecretsPath } from './settings.ts';
 import { createApiToken, hasApiToken, revokeApiToken } from './apiV1.ts';
-import { sendWebhook, validWebhookUrl } from './webhooks.ts';
+import { sendWebhook } from './webhooks.ts';
+import { targetProblem } from './safeRequest.ts';
+import { ThrottledError } from './throttle.ts';
+import { validationMessage } from './validation.ts';
+import { redact, secretValues } from './logger.ts';
+import { MIN_PASSPHRASE, shredFile } from './crypto.ts';
+import { applyBackup, BackupError, buildBackupData, decryptBackup, encryptBackup, MAX_BACKUP_CHARS, readAutoBackup, summarizeBackup, summarizeCurrent, type BackupData } from './backup.ts';
 import { scrapeAll } from './scrape/runner.ts';
 import { scrapeWithInteractiveRecovery } from './scrape/interactiveRecovery.ts';
 import { withHint } from './scrape/types.ts';
+import { BrowserLaunchError } from './scrape/browsers.ts';
 
 interface Job {
   id: string;
@@ -47,6 +54,8 @@ const sourceBody = z.object({
   label: z.string().trim().max(60).optional().default(''),
   alertBelow: z.number().min(-1_000_000).max(10_000_000).optional(),
   overdraftLimit: z.number().min(0).max(10_000_000).optional(),
+  /** ריק = בחירה אוטומטית */
+  accountNumber: z.string().trim().max(40).regex(/^[\d\s/.-]*$/, 'ספרות ומקפים בלבד').optional(),
   fundingAccount: z.string().optional(),
   billingDay: z.number().int().min(1).max(31).nullable().optional(),
   chargeMatch: z.string().max(120).nullable().optional(),
@@ -54,7 +63,7 @@ const sourceBody = z.object({
   credentials: z.record(z.string(), z.string().max(200)).optional(),
 });
 
-const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'כותבים שעה בפורמט 07:00');
 const generalBody = z.object({
   schedule: z.object({ mode: z.enum(['auto', 'fixed']).optional(), times: z.array(hhmm).min(1).max(6).optional() }).optional(),
   horizonDays: z.number().int().min(7).max(120).optional(),
@@ -87,11 +96,12 @@ const presetFor = (address: string) => EMAIL_PRESETS[address.split('@')[1]?.toLo
 
 export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks: { onScheduleChange?: () => void } = {}): void {
   const settings = ctx.settings;
-  const guard = (req: Request, res: Response, fn: () => unknown) => {
+  const guard = async (_req: Request, res: Response, fn: () => unknown): Promise<unknown> => {
     if (!settings) return fail(res, 400, 'ההגדרות במצב הזה הן לקריאה בלבד');
     if (settings.locked) return fail(res, 423, 'המערכת נעולה בסיסמה. הזן את הסיסמה בדשבורד כדי לערוך הגדרות.');
-    try { return fn(); } catch (e) {
-      if (e instanceof z.ZodError) return fail(res, 400, e.issues.map((i) => `${i.path.join('.') || 'שדה'}: ${i.message}`).join('; '));
+    try { return await fn(); } catch (e) {
+      if (e instanceof ThrottledError) return res.status(429).set('Retry-After', String(e.seconds)).json({ error: e.message });
+      if (e instanceof z.ZodError) return fail(res, 400, validationMessage(e));
       return fail(res, 400, e instanceof Error ? e.message : String(e));
     }
   };
@@ -111,16 +121,16 @@ export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks
       }
       return { values, present };
     };
-    const src = (kind: 'bank' | 'card', x: { id: string; provider: string; label: string }, extra: object) => ({
-      id: x.id, kind, provider: x.provider, label: x.label, ...extra, credentials: credView(x.id, x.provider),
-      status: status.get(x.id) ? { ...status.get(x.id)!, lastError: status.get(x.id)!.lastError ? withHint(status.get(x.id)!.lastError!) : null, failureScreenshotAvailable: !!currentFailureScreenshot(ctx.dataDir, x.id, status.get(x.id)!) } : null, hasProfile: fs.existsSync(profileDir(x.id)),
+    const src = (kind: 'bank' | 'card', x: { id: string; provider: string; label: string; paused?: boolean }, extra: object) => ({
+      id: x.id, kind, paused: !!x.paused, provider: x.provider, label: x.label, ...extra, credentials: credView(x.id, x.provider),
+      status: status.get(x.id) ? { ...status.get(x.id)!, lastError: status.get(x.id)!.lastError ? withHint(status.get(x.id)!.lastError!) : null, failureScreenshotAvailable: hasFailureScreenshot(ctx.dataDir, x.id, status.get(x.id)!) } : null, hasProfile: fs.existsSync(profileDir(x.id)),
     });
     const n = c.notifications;
     return {
       providers: PROVIDERS,
-      general: { timezone: c.timezone, schedule: { mode: c.schedule.mode, times: c.schedule.times }, horizonDays: c.horizonDays, alerts: c.alerts, publicUrl: c.dashboard.publicUrl ?? null, autoDetect: c.recurring.autoDetect, historyDays: c.scraping.historyDays },
+      general: { timezone: c.timezone, schedule: { mode: c.schedule.mode, times: c.schedule.times }, horizonDays: c.horizonDays, alerts: c.alerts, publicUrl: c.dashboard.publicUrl ?? null, autoDetect: c.recurring.autoDetect, dismissedPatterns: settings?.locked ? 0 : ctx.store.getDismissed().size, historyDays: c.scraping.historyDays },
       sources: [
-        ...c.banks.map((b) => src('bank', b, { alertBelow: b.alertBelow, overdraftLimit: b.overdraftLimit })),
+        ...c.banks.map((b) => src('bank', b, { alertBelow: b.alertBelow, overdraftLimit: b.overdraftLimit, accountNumber: b.accountNumber ?? '', accounts: JSON.parse(ctx.store.getKv(`bank_accounts:${b.id}`) ?? '[]') as string[] })),
         ...c.cards.map((k) => src('card', k, { fundingAccount: k.fundingAccount, billingDay: k.billingDay ?? null, chargeMatch: k.chargeMatch ?? null, cardOverrides: k.cardOverrides, detectedCards: ctx.store.listCardRefs(k.id) })),
       ],
       notifications: {
@@ -131,9 +141,10 @@ export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks
         },
         whatsapp: { enabled: n.whatsapp.enabled, hasKey: !!sec.pingwa?.apiKey },
       },
-      api: { hasToken: hasApiToken(ctx.store), webhookUrl: c.integrations.webhookUrl, hasWebhookSecret: !!sec.webhookSecret, headless: c.dashboard.headless, port: c.dashboard.port, host: c.dashboard.host },
-      security: { locked: !!settings?.locked, passphrase: !!settings?.passphraseMode, platform: process.platform },
+      api: { hasToken: hasApiToken(ctx.store), webhookUrl: c.integrations.webhookUrl, healthcheckUrl: c.healthcheckUrl ?? '', hasWebhookSecret: !!sec.webhookSecret, allowLan: c.integrations.allowLan, allowedHosts: c.dashboard.allowedHosts, headless: c.dashboard.headless, port: c.dashboard.port, host: c.dashboard.host },
+      security: { locked: !!settings?.locked, passphrase: !!settings?.passphraseMode, platform: process.platform, minPassphrase: MIN_PASSPHRASE, warnings: [...(settings?.keyUnprotected ? ['Windows לא הצליח להגן על מפתח ההצפנה, והוא שמור בקובץ רגיל. מי שמעתיק את תיקיית הנתונים יכול לקרוא אותה. הפעל מחדש את CashWatch, או הפעל נעילה בסיסמה.'] : []), ...(settings?.warnings ?? [])] },
       editable: !!settings,
+      legacyDiagnostics: settings ? legacyDiagnosticFiles(ctx.dataDir).length : 0,
       legacySecretsFile: !!settings && fs.existsSync(legacySecretsPath()) && Object.keys(sec.sources).length > 0,
     };
   };
@@ -145,6 +156,70 @@ export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks
     if (!settings) return fail(res, 400, 'ההגדרות במצב הזה הן לקריאה בלבד');
     if (!Object.keys(ctx.secrets.sources).length) return fail(res, 409, 'עוד לא שמורות סיסמאות מוצפנות במערכת, לכן לא מוחקים את הקובץ');
     res.json({ deleted: deleteLegacySecretsFile(legacySecretsPath()) });
+  }));
+
+  // צילומי כשל וקובצי debug גלויים מגרסאות קודמות. רק בלחיצת משתמש, ורק שמות מרשימה סגורה
+  app.post('/api/settings/legacy-diagnostics/delete', (req, res) => guard(req, res, () => {
+    const files = legacyDiagnosticFiles(ctx.dataDir);
+    for (const f of files) shredFile(f);
+    res.json({ deleted: files.length });
+  }));
+
+  // ---------- גיבוי ושחזור ----------
+  // פעולה אחת בכל רגע: כל פענוח תופס 128MB זיכרון
+  let backupBusy = false;
+  const backupGuard = (req: Request, res: Response, fn: () => Promise<unknown>) => guard(req, res, async () => {
+    if (backupBusy) return fail(res, 409, 'פעולת גיבוי אחרת מתבצעת כרגע. נסה שוב בעוד רגע.');
+    backupBusy = true;
+    try { return await fn(); }
+    catch (e) {
+      if (e instanceof BackupError && e.unreadable) return res.status(409).json({ error: e.message, unreadable: e.unreadable });
+      throw e;
+    } finally { backupBusy = false; }
+  });
+  const restoreBody = z.object({ content: z.string().max(MAX_BACKUP_CHARS, 'הקובץ גדול מדי ואינו נראה כמו קובץ גיבוי').optional(), passphrase: z.string().max(200).optional() });
+  /** קובץ + סיסמה, או הגיבוי הפנימי כשלא נשלח קובץ */
+  const loadBackup = async (req: Request): Promise<BackupData> => {
+    const b = restoreBody.parse(req.body);
+    if (b.content !== undefined) return decryptBackup(b.content, b.passphrase ?? '');
+    const auto = await readAutoBackup(settings!);
+    if (!auto) throw new BackupError('לא נמצא גיבוי אוטומטי תקין.');
+    return auto;
+  };
+
+  app.get('/api/backup/auto', (req, res) => backupGuard(req, res, async () => {
+    const auto = await readAutoBackup(settings!);
+    res.json({ auto: auto && { exportDate: auto.exportDate, ...summarizeBackup(auto) } });
+  }));
+
+  app.post('/api/backup/export', (req, res) => backupGuard(req, res, async () => {
+    const b = z.object({ passphrase: z.string().min(MIN_PASSPHRASE, `הסיסמה קצרה מדי (לפחות ${MIN_PASSPHRASE} תווים)`).max(200), skipUnreadable: z.boolean().optional(), lockPassphrase: z.string().max(200).optional() }).parse(req.body);
+    // הקובץ מכיל סיסמאות בנק שהדשבורד לא מציג, ולכן דשבורד שנשאר פתוח לא מספיק כדי להוציא אותן
+    if (settings!.passphraseMode) {
+      if (!b.lockPassphrase) return fail(res, 403, 'הזן את סיסמת הנעילה כדי לשמור גיבוי');
+      try { await settings!.verifyPassphrase(b.lockPassphrase); }
+      catch (e) { if (e instanceof Error && e.message === 'סיסמה שגויה') return fail(res, 403, 'סיסמת הנעילה שגויה'); throw e; }
+    }
+    const content = await encryptBackup(buildBackupData(settings!, { skipUnreadable: b.skipUnreadable }), b.passphrase);
+    ctx.log('💾 נוצר קובץ גיבוי מוצפן');
+    res.json({ fileName: `cashwatch-backup-${todayIn(ctx.config.timezone)}.enc`, content });
+  }));
+
+  /** מה יוחלף, בלי לשנות כלום. המשתמש מאשר לפי התשובה */
+  app.post('/api/backup/inspect', (req, res) => backupGuard(req, res, async () => {
+    const data = await loadBackup(req);
+    const file = summarizeBackup(data), current = summarizeCurrent(settings!);
+    res.json({ exportDate: data.exportDate, file, current, losesNewer: !!current.to && (!file.to || current.to > file.to) });
+  }));
+
+  app.post('/api/backup/restore', (req, res) => backupGuard(req, res, async () => {
+    const data = await loadBackup(req);
+    // נבדק אחרי הפענוח, ומכאן עד סוף ההחלפה הכול סינכרוני: איסוף לא יכול להתחיל באמצע
+    if (isRunning() || hasRunningJob()) return fail(res, 409, 'איסוף נתונים מתבצע כרגע. חכה שיסתיים ונסה שוב. הנתונים לא השתנו.');
+    applyBackup(settings!, data);
+    ctx.log(`♻️ הנתונים שוחזרו מגיבוי מ-${data.exportDate.slice(0, 10)}`);
+    hooks.onScheduleChange?.();
+    res.json({ ok: true, ...summarizeBackup(data) });
   }));
 
   // ---------- מקורות: בנקים וכרטיסים ----------
@@ -175,6 +250,10 @@ export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks
       id = `${provider}-${n}`;
     }
     const finalId = id;
+    // מעבר לחשבון אחר באותו בנק: הנתונים שנאספו שייכים לחשבון הקודם ואסור לערבב אותם
+    const oldBank = c.banks.find((x) => x.id === finalId);
+    const switched = !!oldBank && b.accountNumber !== undefined && b.accountNumber !== (oldBank.accountNumber ?? '');
+    if (switched && (isRunning() || hasRunningJob())) return fail(res, 409, 'איסוף נתונים מתבצע כרגע. אפשר להחליף חשבון אחרי שיסתיים.');
     // שם ריק → שם ברירת מחדל לפי הספק (עם מספור אם כבר קיים אחד כזה)
     if (!b.label) {
       const base = info.name;
@@ -185,19 +264,24 @@ export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks
     }
     settings!.updateConfig((cfg) => {
       if (kind === 'bank') {
-        const row = { id: finalId, provider: provider as never, label: b.label, alertBelow: b.alertBelow ?? 0, overdraftLimit: b.overdraftLimit ?? 0 };
+        const row = { id: finalId, provider: provider as never, label: b.label, alertBelow: b.alertBelow ?? 0, overdraftLimit: b.overdraftLimit ?? 0, ...(b.accountNumber !== undefined ? { accountNumber: b.accountNumber || undefined } : {}) };
         const i = cfg.banks.findIndex((x) => x.id === finalId);
         if (i >= 0) cfg.banks[i] = { ...cfg.banks[i]!, ...row }; else cfg.banks.push(row);
       } else {
         if (!b.fundingAccount) throw new Error('בחר מאיזה חשבון בנק יורד החיוב של הכרטיס');
         const row = { id: finalId, provider: provider as never, label: b.label, fundingAccount: b.fundingAccount, cardOverrides: b.cardOverrides ?? {}, billingDay: b.billingDay ?? undefined, chargeMatch: b.chargeMatch || undefined };
         const i = cfg.cards.findIndex((x) => x.id === finalId);
-        if (i >= 0) cfg.cards[i] = row; else cfg.cards.push(row);
+        if (i >= 0) cfg.cards[i] = { ...row, paused: cfg.cards[i]!.paused }; else cfg.cards.push(row);
       }
     });
     settings!.updateSecrets((s) => { s.sources[finalId] = creds; });
+    if (switched) {
+      const known = ctx.store.getKv(`bank_accounts:${finalId}`);
+      ctx.store.deleteSourceData(finalId);
+      if (known) ctx.store.setKv(`bank_accounts:${finalId}`, known);
+    }
     ctx.store.clearSourceError(finalId);
-    res.status(existingId ? 200 : 201).json({ id: finalId });
+    res.status(existingId ? 200 : 201).json({ id: finalId, switched });
   });
   app.post('/api/settings/sources', (req, res) => saveSource(req, res));
   app.put('/api/settings/sources/:id', (req, res) => saveSource(req, res, String(req.params.id)));
@@ -212,12 +296,52 @@ export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks
       const users = c.cards.filter((k) => k.fundingAccount === id || Object.values(k.cardOverrides).includes(id));
       if (users.length) return fail(res, 409, `אי אפשר למחוק: הכרטיסים הבאים יורדים מהחשבון הזה: ${users.map((k) => k.label).join(', ')}. שנה אותם קודם.`);
       const items = ctx.store.listRecurring().filter((r) => r.accountId === id);
-      if (items.length) return fail(res, 409, `אי אפשר למחוק: יש ${items.length} הוראות קבועות על החשבון. מחק אותן קודם.`);
+      // המחיקה שלהן דורשת אישור נפרד, ולכן התשובה אומרת כמה יש
+      if (items.length && req.body?.withRecurring !== true) return res.status(409).json({ error: `יש ${items.length} הוראות קבועות על החשבון הזה.`, recurring: items.length });
+      for (const it of items) ctx.store.deleteRecurring(it.id);
     }
     settings!.updateConfig((cfg) => { cfg.banks = cfg.banks.filter((x) => x.id !== id); cfg.cards = cfg.cards.filter((x) => x.id !== id); });
     settings!.updateSecrets((s) => { delete s.sources[id]; });
     ctx.store.deleteSourceData(id);
     fs.rmSync(profileDir(id), { recursive: true, force: true });
+    deleteDiagnostics(ctx.dataDir, id);
+    res.json({ ok: true });
+  }));
+
+  /** השהיה: המקור לא נאסף אוטומטית, והנתונים שלו נשארים */
+  app.put('/api/settings/sources/:id/paused', (req, res) => guard(req, res, () => {
+    const id = String(req.params.id);
+    const { paused } = z.object({ paused: z.boolean() }).parse(req.body);
+    if (![...ctx.config.banks, ...ctx.config.cards].some((x) => x.id === id)) return fail(res, 404, 'המקור לא נמצא');
+    settings!.updateConfig((cfg) => { for (const x of [...cfg.banks, ...cfg.cards]) if (x.id === id) x.paused = paused; });
+    res.json({ ok: true });
+  }));
+
+  // ---------- One Zero: קוד חד-פעמי ב-SMS שמוחלף בטוקן קבוע ----------
+  const otp = new Map<string, { verify: (code: string) => Promise<string>; expires: number }>();
+  let otpBusy = false;
+  const otpGuard = (req: Request, res: Response, fn: (id: string) => Promise<unknown>) => guard(req, res, async () => {
+    const id = String(req.params.id);
+    if (ctx.config.banks.find((b) => b.id === id)?.provider !== 'oneZero') return fail(res, 404, 'אימות ב-SMS זמין רק ל-One Zero');
+    if (!ctx.provider.requestOtp) return fail(res, 400, 'אימות ב-SMS לא נתמך במצב הזה');
+    if (otpBusy) return fail(res, 409, 'הבקשה הקודמת עוד בטיפול. נסה שוב בעוד רגע.');
+    otpBusy = true;
+    try { return await fn(id); } finally { otpBusy = false; }
+  });
+  app.post('/api/settings/sources/:id/otp', (req, res) => otpGuard(req, res, async (id) => {
+    const phone = ctx.secrets.sources[id]?.phoneNumber;
+    if (!phone) return fail(res, 400, 'חסר מספר טלפון. מוסיפים אותו ב"עריכה" ושומרים.');
+    otp.set(id, { verify: await ctx.provider.requestOtp!(phone), expires: Date.now() + 10 * 60_000 });
+    res.json({ ok: true });
+  }));
+  app.post('/api/settings/sources/:id/otp/verify', (req, res) => otpGuard(req, res, async (id) => {
+    const { code } = z.object({ code: z.string().trim().regex(/^\d{4,8}$/, 'ספרות בלבד, כמו בהודעה') }).parse(req.body);
+    const pending = otp.get(id);
+    if (!pending || pending.expires < Date.now()) { otp.delete(id); return fail(res, 410, 'הקוד פג. שלח קוד חדש.'); }
+    const token = await pending.verify(code);
+    otp.delete(id);
+    settings!.updateSecrets((s) => { s.sources[id] = { ...(s.sources[id] ?? {}), otpLongTermToken: token }; });
+    ctx.store.clearSourceError(id);
     res.json({ ok: true });
   }));
 
@@ -226,9 +350,9 @@ export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks
     const id = String(req.params.id);
     if (!/^[a-zA-Z0-9_-]+$/.test(id)) return fail(res, 400, 'מזהה לא תקין');
     const status = ctx.store.listSourceStatus().find((x) => x.sourceId === id);
-    const screenshot = currentFailureScreenshot(ctx.dataDir, id, status);
+    const screenshot = hasFailureScreenshot(ctx.dataDir, id, status) ? readDiagnostic(ctx.store, ctx.dataDir, id, 'screenshot') : null;
     if (!screenshot) return res.status(404).type('text/plain').send('אין צילום מסך מהניסיון האחרון. הכשל התרחש אחרי הגירוד, או שהדפדפן נסגר לפני שהצליח לשמור צילום.');
-    res.sendFile(screenshot);
+    res.type('image/png').send(screenshot);
   });
 
   // ---------- בדיקת חיבור וכניסה ראשונה (משימות רקע) ----------
@@ -260,7 +384,7 @@ export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks
           const refs = [...new Set(txns.map((t) => t.accountRef))];
           job.state = 'done';
           job.result = {
-            collected: true, newPatterns: filed, balanceMissing: kind === 'bank' && ctx.store.getBalance(id) === null, balanceHints: (() => { try { return (JSON.parse(fs.readFileSync(path.join(ctx.dataDir, `debug-${id}.json`), 'utf8')) as { candidates?: unknown[] }).candidates ?? []; } catch { return []; } })(),
+            collected: true, newPatterns: filed, balanceMissing: kind === 'bank' && ctx.store.getBalance(id) === null, balanceHints: balanceHints(ctx.store, ctx.dataDir, id),
             accounts: (refs.length ? refs : [id]).map((ref) => {
               const mine = txns.filter((t) => t.accountRef === ref);
               const dates = mine.map((t) => t.date).sort();
@@ -287,17 +411,18 @@ export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks
     const statuses = ctx.store.listSourceStatus();
     const inFailure = (id: string) => { const x = statuses.find((y) => y.sourceId === id); return !!x?.lastError && (!x.lastSuccessAt || (x.lastAttemptAt ?? '') > x.lastSuccessAt); };
     const allBanks = ctx.config.banks.map((b) => b.id);
-    const banks = allBanks.filter((id) => !inFailure(id)); // בנק במצב כשל לא מנסים שוב (כדי לא להציף ולא לנעול)
-    const skippedBanks = allBanks.filter((id) => inFailure(id));
+    const paused = pausedSources(ctx.config);
+    const banks = allBanks.filter((id) => !inFailure(id) && !paused.has(id)); // בנק במצב כשל לא מנסים שוב (כדי לא להציף ולא לנעול)
+    const skippedBanks = allBanks.filter((id) => !banks.includes(id));
     if (!allBanks.length) return fail(res, 400, 'עוד לא הוגדר חשבון בנק');
-    if (!banks.length) return fail(res, 400, 'כל הבנקים במצב כשל איסוף כרגע. תקן קודם (ראה "מצב איסוף הנתונים"), ואז נסה שוב.');
+    if (!banks.length) return fail(res, 400, 'כל הבנקים מושהים או במצב כשל. הסיבה מופיעה ב"מצב איסוף הנתונים".');
     if (isRunning() || hasRunningJob()) return fail(res, 409, 'פעולה אחרת מתבצעת כרגע. נסה שוב בעוד רגע.');
     const job = newJob('test', 'history');
     void (async () => {
       try {
         const today = todayIn(ctx.config.timezone);
         const results = await scrapeAll({ config: ctx.config, secrets: ctx.secrets, store: ctx.store, provider: ctx.provider, dataDir: ctx.dataDir, today, log: ctx.log, only: banks, attempts: 2, conflictWaitSeconds: 150, retryOnlyConflicts: true, force: true, ignoreGap: true, forceHistory: true, progress: (e) => { job.message = `${e.label}: ${e.message ?? ''}`; } });
-        const added = detectAndFile(ctx).length;
+        const added = detectAndFile(ctx, true).length;
         const failed = results.filter((r) => !r.ok && !r.skipped);
         job.state = failed.length === results.length ? 'error' : 'done';
         job.result = { added, sources: results.length, failed: failed.length, skipped: skippedBanks.length };
@@ -340,7 +465,7 @@ export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks
         job.result = { collected: true, newPatterns };
         job.message = `ההתחברות אומתה ונאספו ${result.txnCount ?? 0} תנועות.`;
       })
-      .catch((e: unknown) => { job.state = 'error'; job.error = e instanceof Error ? e.message : String(e); })
+      .catch((e: unknown) => { job.state = 'error'; job.error = e instanceof BrowserLaunchError ? withHint(`${e.type}: ${e.message}`) : e instanceof Error ? e.message : String(e); })
       .finally(() => { job.finishedAt = new Date().toISOString(); });
     res.status(202).json({ jobId: job.id });
   }));
@@ -353,6 +478,31 @@ export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks
     if (!ctx.store.ignoreAlert(key)) return fail(res, 404, 'ההתרעה כבר אינה פעילה');
     res.json({ ok: true });
   }));
+
+  app.delete('/api/alerts/:key/ignore', (req, res) => guard(req, res, () => {
+    if (!ctx.store.unignoreAlert(String(req.params.key))) return fail(res, 404, 'ההתראה כבר אינה פעילה');
+    res.json({ ok: true });
+  }));
+  /** התראות שנסגרו, מהחדשה לישנה */
+  app.get('/api/alerts/history', (_req, res) => {
+    res.json({ alerts: ctx.store.listAlerts(false).filter((a) => a.resolvedAt).map((a) => ({ key: a.key, severity: a.severity, title: a.title, firstSeen: a.firstSeen, resolvedAt: a.resolvedAt })) });
+  });
+
+  /** סוף היומן, לאבחון תקלות. הסודות כבר מוסתרים בכתיבה, ושוב כאן למקרה שהשתנו מאז */
+  app.get('/api/log', (_req, res) => {
+    const file = path.join(ctx.dataDir, 'cashwatch.log');
+    let text = '';
+    if (fs.existsSync(file)) {
+      const fd = fs.openSync(file, 'r');
+      try {
+        const size = fs.fstatSync(fd).size, n = Math.min(size, 200_000), buf = Buffer.alloc(n);
+        fs.readSync(fd, buf, 0, n, size - n);
+        text = buf.toString('utf8');
+        if (n < size) text = text.slice(text.indexOf('\n') + 1); // שורה ראשונה חתוכה
+      } finally { fs.closeSync(fd); }
+    }
+    res.json({ lines: redact(text, secretValues(ctx.secrets)).split('\n').filter(Boolean).slice(-1000) });
+  });
 
   // ---------- הגדרות כלליות והתראות ----------
   app.put('/api/settings/general', (req, res) => guard(req, res, () => {
@@ -372,15 +522,15 @@ export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks
   }));
 
   // ---------- אבטחה: נעילה בסיסמה ----------
-  app.post('/api/settings/security/passphrase', (req, res) => guard(req, res, () => {
-    const b = z.object({ passphrase: z.string().min(8, 'הסיסמה קצרה מדי (לפחות 8 תווים)').max(200) }).parse(req.body);
+  app.post('/api/settings/security/passphrase', (req, res) => guard(req, res, async () => {
+    const b = z.object({ passphrase: z.string().min(MIN_PASSPHRASE, `הסיסמה קצרה מדי (לפחות ${MIN_PASSPHRASE} תווים)`).max(200) }).parse(req.body);
     if (settings!.passphraseMode) throw new Error('הנעילה בסיסמה כבר פעילה');
-    settings!.enablePassphrase(b.passphrase);
+    await settings!.enablePassphrase(b.passphrase);
     res.json({ ok: true });
   }));
-  app.delete('/api/settings/security/passphrase', (req, res) => guard(req, res, () => {
+  app.delete('/api/settings/security/passphrase', (req, res) => guard(req, res, async () => {
     const b = z.object({ passphrase: z.string().max(200) }).parse(req.body);
-    settings!.disablePassphrase(b.passphrase);
+    await settings!.disablePassphrase(b.passphrase);
     res.json({ ok: true });
   }));
 
@@ -389,10 +539,16 @@ export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks
   app.post('/api/settings/api/token', (req, res) => guard(req, res, () => { res.json({ token: createApiToken(ctx.store) }); }));
   app.delete('/api/settings/api/token', (req, res) => guard(req, res, () => { revokeApiToken(ctx.store); res.json({ ok: true }); }));
   app.put('/api/settings/api', (req, res) => guard(req, res, () => {
-    const b = z.object({ webhookUrl: z.string().trim().max(500).optional(), webhookSecret: z.string().max(200).nullable().optional(), headless: z.boolean().optional() }).parse(req.body);
-    if (b.webhookUrl && !validWebhookUrl(b.webhookUrl)) throw new Error('כתובת ה-Webhook חייבת להתחיל ב-http:// או https://');
+    const b = z.object({ webhookUrl: z.string().trim().max(500).optional(), webhookSecret: z.string().max(200).nullable().optional(), healthcheckUrl: z.string().trim().max(500).optional(), headless: z.boolean().optional(), allowLan: z.boolean().optional(), allowedHosts: z.array(z.string().trim()).max(20).optional() }).parse(req.body);
+    const problem = b.webhookUrl ? targetProblem(b.webhookUrl, b.allowLan ?? ctx.config.integrations.allowLan) : null;
+    if (problem) throw new Error(`כתובת ה-Webhook: ${problem}`);
+    const pingProblem = b.healthcheckUrl ? targetProblem(b.healthcheckUrl, b.allowLan ?? ctx.config.integrations.allowLan) : null;
+    if (pingProblem) throw new Error(`כתובת הניטור: ${pingProblem}`);
     settings!.updateConfig((c) => {
+      if (b.healthcheckUrl !== undefined) c.healthcheckUrl = b.healthcheckUrl || undefined;
       if (b.webhookUrl !== undefined) c.integrations.webhookUrl = b.webhookUrl;
+      if (b.allowLan !== undefined) c.integrations.allowLan = b.allowLan;
+      if (b.allowedHosts) c.dashboard.allowedHosts = b.allowedHosts.filter(Boolean);
       if (b.headless !== undefined) c.dashboard.headless = b.headless;
     });
     if (b.webhookSecret !== undefined) settings!.updateSecrets((sc) => { if (b.webhookSecret) sc.webhookSecret = b.webhookSecret; else delete sc.webhookSecret; });
@@ -401,7 +557,7 @@ export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks
   app.post('/api/settings/api/webhook-test', (req, res) => guard(req, res, async () => {
     const url = ctx.config.integrations.webhookUrl;
     if (!url) return fail(res, 400, 'עוד לא הוגדרה כתובת Webhook');
-    res.json(await sendWebhook(url, ctx.secrets.webhookSecret, 'test', { message: 'הודעת בדיקה מ-CashWatch' }));
+    res.json(await sendWebhook(url, ctx.secrets.webhookSecret, 'test', { message: 'הודעת בדיקה מ-CashWatch' }, ctx.config.integrations.allowLan));
   }));
 
   app.put('/api/settings/notifications', (req, res) => guard(req, res, () => {
@@ -425,6 +581,18 @@ export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks
       if (b.email?.password) s.smtpPassword = b.email.password;
       if (b.whatsapp?.apiKey) s.pingwa = { apiKey: b.whatsapp.apiKey };
     });
+    res.json({ ok: true });
+  }));
+
+  /** ניתוק ערוץ: מכבה ומוחק מהמחשב את הפרטים השמורים שלו */
+  app.delete('/api/settings/notifications/:channel', (req, res) => guard(req, res, () => {
+    const ch = req.params.channel;
+    if (ch !== 'email' && ch !== 'whatsapp') return fail(res, 400, 'ערוץ לא מוכר');
+    settings!.updateConfig((c) => {
+      if (ch === 'email') c.notifications.email = { enabled: false, host: '', port: 587, secure: false, user: '', from: '', to: [] };
+      else c.notifications.whatsapp = { enabled: false, to: '' };
+    });
+    settings!.updateSecrets((s) => { if (ch === 'email') delete s.smtpPassword; else delete s.pingwa; });
     res.json({ ok: true });
   }));
 

@@ -8,6 +8,7 @@ import { createContext } from '../src/app.ts';
 import { decrypt, encrypt } from '../src/crypto.ts';
 import { createApp } from '../src/server.ts';
 import { openSettings } from '../src/settings.ts';
+import { saveDiagnostic } from '../src/diagnostics.ts';
 import { MockScrapeProvider } from '../src/scrape/mock.ts';
 import { todayIn } from '../src/engine/dates.ts';
 
@@ -138,10 +139,12 @@ test('API: בדיקת חיבור כמשימת רקע, ושגיאה ממקור ל
 test('צילום מסך של כישלון: מוגש לפי מקור (האחרון), ומזהה לא תקין נדחה', async () => {
   const dir = tmp();
   const { settings, store } = openSettings({ dataDir: dir, configPath: path.join(dir, 'none.yaml') });
-  fs.mkdirSync(path.join(dir, 'failures'));
-  fs.writeFileSync(path.join(dir, 'failures', 'mizrahi-1-100.png'), Buffer.from('OLD'));
-  const newer = path.join(dir, 'failures', 'mizrahi-1-200.png');
-  fs.writeFileSync(newer, Buffer.concat([Buffer.from('NEWER'), Buffer.alloc(6000)]));
+  saveDiagnostic(store, dir, 'mizrahi-1', 'screenshot', Buffer.from('OLD'));
+  saveDiagnostic(store, dir, 'mizrahi-1', 'screenshot', Buffer.concat([Buffer.from('NEWER'), Buffer.alloc(6000)]));
+  const files = fs.readdirSync(path.join(dir, 'diagnostics'));
+  assert.deepEqual(files, ['mizrahi-1.screenshot.enc'], 'קובץ אחד למקור, בלי קבצים זמניים');
+  const newer = path.join(dir, 'diagnostics', files[0]!);
+  assert.ok(!fs.readFileSync(newer).includes('NEWER'), 'הצילום מוצפן בדיסק');
   const failedAt = new Date();
   store.markAttempt('mizrahi-1', failedAt.toISOString());
   store.markFailure('mizrahi-1', failedAt.toISOString(), 'NETWORK: test', 1);

@@ -86,8 +86,8 @@ test('API v1: אין החזרת סודות, והדשבורד ממשיך לעבו
 test('Webhook: חתימת HMAC, כתובת לא תקינה, וזיהוי תנועות חדשות (הפעם הראשונה בלי הצפה)', async () => {
   const sent: any[] = [];
   const fakeFetch = async (_u: string, init: any) => { sent.push(init); return { ok: true, status: 200 }; };
-  assert.equal((await sendWebhook('ftp://x', 's', 'test', {}, fakeFetch)).ok, false);
-  const r = await sendWebhook('https://example.com/h', 'sekret', 'test', { a: 1 }, fakeFetch);
+  assert.equal((await sendWebhook('ftp://x', 's', 'test', {}, false, fakeFetch)).ok, false);
+  const r = await sendWebhook('https://example.com/h', 'sekret', 'test', { a: 1 }, false, fakeFetch);
   assert.equal(r.ok, true);
   assert.equal(sent[0].headers['X-CashWatch-Signature'], signBody('sekret', sent[0].body));
   assert.equal(sent[0].headers['X-CashWatch-Event'], 'test');
@@ -123,7 +123,7 @@ test('נעילה בסיסמה בשרת: state מדווח locked, עריכת הג
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-lockapi-'));
   const opts = { dataDir: dir, configPath: path.join(dir, 'x.yaml'), secretsPath: path.join(dir, 'y.yaml') };
   const first = openSettings(opts);
-  first.settings.enablePassphrase('correct horse');
+  await first.settings.enablePassphrase('correct horse');
   first.store.close();
   const { settings, store } = openSettings(opts);
   const ctx = { store, provider: new MockScrapeProvider('2026-11-05'), dataDir: dir, log: () => {}, settings, get config() { return settings.config; }, get secrets() { return settings.secrets; }, channels: [] } as any;

@@ -28,7 +28,7 @@ export function verifyApiToken(store: Store, given: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-const csvCell = (v: unknown, text = false): string => {
+export const csvCell = (v: unknown, text = false): string => {
   let s = String(v ?? '');
   if (text && /^[=+\-@\t\r]/.test(s)) s = `'${s}`; // מניעת הזרקת נוסחאות ב-Excel
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -57,9 +57,12 @@ export function apiV1Router(ctx: AppContext): Router {
     while (hits.length && hits[0]! < now - 60_000) hits.shift();
     if (hits.length >= 120) return void res.status(429).json({ error: 'יותר מדי בקשות (עד 120 בדקה)' });
     hits.push(now);
+    if (ctx.settings?.locked) return void res.status(423).json({ error: 'המערכת נעולה בסיסמה. פתח אותה בדשבורד.' });
     next();
   });
 
+  /** true = יש רשומות שלא נקראו מהמסד, ולכן הנתונים עלולים להיות חסרים */
+  const partial = () => ctx.store.unreadable().size > 0;
   const labels = () => new Map([...ctx.config.banks, ...ctx.config.cards].map((s) => [s.id, s.label]));
 
   r.get('/status', (_req, res) => {
@@ -80,6 +83,7 @@ export function apiV1Router(ctx: AppContext): Router {
     const { analysis } = computeAnalysis(ctx);
     const bal = new Map(analysis.accounts.map((a) => [a.accountId, a]));
     res.json({
+      partial: partial(),
       accounts: [
         ...ctx.config.banks.map((b) => ({ id: b.id, kind: 'bank', provider: b.provider, label: b.label, balance: bal.get(b.id)?.startBalance ?? null, balanceAt: bal.get(b.id)?.balanceAt ?? null, alertBelow: b.alertBelow })),
         ...ctx.config.cards.map((c) => ({ id: c.id, kind: 'card', provider: c.provider, label: c.label, fundingAccount: c.fundingAccount, cards: ctx.store.listCardRefs(c.id) })),
@@ -102,12 +106,12 @@ export function apiV1Router(ctx: AppContext): Router {
       res.setHeader('Content-Disposition', 'attachment; filename="cashwatch-transactions.csv"');
       return void res.send(txnsToCsv(txns, labels()));
     }
-    res.json({ count: txns.length, transactions: txns.map((t) => ({ ...t, source: labels().get(t.sourceId) ?? null })) });
+    res.json({ partial: partial(), count: txns.length, transactions: txns.map((t) => ({ ...t, source: labels().get(t.sourceId) ?? null })) });
   });
 
   r.get('/forecast', (_req, res) => {
     const { analysis } = computeAnalysis(ctx);
-    res.json({ today: analysis.today, horizonDays: analysis.horizonDays, accounts: analysis.accounts, cardCharges: analysis.cardCharges });
+    res.json({ partial: partial(), today: analysis.today, horizonDays: analysis.horizonDays, accounts: analysis.accounts, cardCharges: analysis.cardCharges });
   });
 
   r.get('/recurring', (_req, res) => { res.json({ items: ctx.store.listRecurring() }); });

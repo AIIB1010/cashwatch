@@ -1,4 +1,5 @@
 import nodemailer from 'nodemailer';
+import { isLoopbackHost } from '../access.ts';
 import { sendDesktopNotification } from './desktop.ts';
 import type { Config, Secrets } from '../config.ts';
 
@@ -19,6 +20,16 @@ async function httpOk(res: Response, what: string): Promise<void> {
 
 export type ChannelType = 'desktop' | 'email' | 'whatsapp';
 export const CHANNEL_TYPES: ChannelType[] = ['desktop', 'email', 'whatsapp'];
+
+/** ב-587 החיבור מתחיל גלוי. בלי requireTLS מי שיושב ברשת יכול להסיר את STARTTLS ולקבל את הסיסמה */
+export function smtpOptions(email: Config['notifications']['email'], secrets: Secrets) {
+  const local = isLoopbackHost(email.host.toLowerCase());
+  return {
+    host: email.host, port: email.port, secure: email.secure, requireTLS: !email.secure && !local, tls: { minVersion: 'TLSv1.2' as const },
+    auth: email.user ? { user: email.user, pass: secrets.smtpPassword ?? '' } : undefined,
+    connectionTimeout: 20_000, socketTimeout: 30_000,
+  };
+}
 
 /** בונה ערוץ אחד. force=true מתעלם מ-enabled (לשליחת הודעת בדיקה לפני ההפעלה). מחזיר null אם חסרות הגדרות. */
 export function buildChannel(type: ChannelType, config: Config, secrets: Secrets, force = false): Channel | null {
@@ -41,12 +52,17 @@ export function buildChannel(type: ChannelType, config: Config, secrets: Secrets
     if ((!email.enabled && !force) || !email.host) return null;
     const to = (Array.isArray(email.to) ? email.to : [email.to]).filter(Boolean);
     if (!to.length) return null;
-    const transport = nodemailer.createTransport({
-      host: email.host, port: email.port, secure: email.secure,
-      auth: email.user ? { user: email.user, pass: secrets.smtpPassword ?? '' } : undefined,
-      connectionTimeout: 20_000, socketTimeout: 30_000,
-    });
-    return { name: 'email', async send(m) { await transport.sendMail({ from: email.from || email.user, to, subject: m.subject, text: m.text, html: m.html }); } };
+    const transport = nodemailer.createTransport(smtpOptions(email, secrets));
+    return {
+      name: 'email',
+      async send(m) {
+        try { await transport.sendMail({ from: email.from || email.user, to, subject: m.subject, text: m.text, html: m.html }); }
+        catch (e) {
+          if ((e as { code?: string }).code === 'ETLS') throw new Error('שרת המייל לא אפשר חיבור מוצפן, ולכן הסיסמה וההודעה לא נשלחו. בדוק את השרת והפורט (לרוב 465 עם SSL, או 587).');
+          throw e;
+        }
+      },
+    };
   }
 
   const wa = n.whatsapp;

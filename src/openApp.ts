@@ -1,15 +1,14 @@
 import { spawn } from 'node:child_process';
-import fs from 'node:fs';
 import path from 'node:path';
-import { SYSTEM_BROWSERS } from './scrape/profile.ts';
+import { systemBrowsers } from './scrape/browsers.ts';
 
 /**
  * פותח את הדשבורד בחלון "אפליקציה" נקי (בלי לשוניות וכתובת), עם פרופיל נפרד – כך זה מרגיש כמו תוכנה
- * ולא כמו אתר בדפדפן הרגיל. נשען על Edge/Chrome שכבר מותקנים. אם אין – נפתח בדפדפן ברירת המחדל.
+ * ולא כמו אתר בדפדפן הרגיל. נשען על דפדפן מבוסס Chromium שכבר מותקן. אם אין – נפתח בדפדפן ברירת המחדל.
  */
 export function openDashboardWindow(url: string, dataDir: string): void {
   try {
-    const browser = SYSTEM_BROWSERS.find((p) => fs.existsSync(p));
+    const browser = systemBrowsers()[0];
     if (browser) {
       spawn(browser, [`--app=${url}`, `--user-data-dir=${path.join(dataDir, 'app-window')}`, '--window-size=1320,900', '--no-first-run', '--no-default-browser-check'], { stdio: 'ignore', detached: true }).unref();
       return;
