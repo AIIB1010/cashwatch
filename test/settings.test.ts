@@ -7,12 +7,14 @@ import type { AddressInfo } from 'node:net';
 import { createContext } from '../src/app.ts';
 import { decrypt, encrypt } from '../src/crypto.ts';
 import { createApp } from '../src/server.ts';
+import { mintTicket } from '../src/session.ts';
 import { openSettings } from '../src/settings.ts';
 import { saveDiagnostic } from '../src/diagnostics.ts';
 import { MockScrapeProvider } from '../src/scrape/mock.ts';
 import { todayIn } from '../src/engine/dates.ts';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'cw-set-'));
+const login = (dir: string) => ({ authorization: `CashWatch ${mintTicket(dir)}` });
 
 test('הצפנה: הלוך-חזור, ופענוח עם מפתח שגוי נכשל', () => {
   const k = Buffer.alloc(32, 7);
@@ -58,7 +60,7 @@ async function withServer(fn: (call: (method: string, url: string, body?: unknow
   await new Promise((r) => server.once('listening', r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const call = async (method: string, url: string, body?: unknown) => {
-    const res = await fetch(base + url, { method, headers: { 'content-type': 'application/json', 'x-requested-with': 'cashwatch' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const res = await fetch(base + url, { method, headers: { 'content-type': 'application/json', 'x-requested-with': 'cashwatch', ...login(dir) }, body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: res.status, json: await res.json().catch(() => ({})) };
   };
   try { await fn(call, dir); } finally { server.close(); store.close(); }
@@ -117,7 +119,7 @@ test('API: בקשה משנה-מצב בלי כותרת X-Requested-With נחסמ�
   const server = createApp(ctx).listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
   const port = (server.address() as AddressInfo).port;
-  const res = await fetch(`http://127.0.0.1:${port}/api/settings/general`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: '{}' });
+  const res = await fetch(`http://127.0.0.1:${port}/api/settings/general`, { method: 'PUT', headers: { 'content-type': 'application/json', ...login(dir) }, body: '{}' });
   assert.equal(res.status, 403);
   server.close(); store.close();
 });
@@ -153,16 +155,17 @@ test('צילום מסך של כישלון: מוגש לפי מקור (האחרו�
   const server = createApp(ctx).listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const ok = await fetch(`${base}/api/failures/mizrahi-1`);
+  const shot = (id: string) => fetch(`${base}/api/failures/${id}`, { headers: login(dir) });
+  const ok = await shot('mizrahi-1');
   assert.equal(ok.status, 200);
   assert.ok((await ok.text()).startsWith('NEWER'));
-  assert.equal((await fetch(`${base}/api/failures/none-1`)).status, 404);
+  assert.equal((await shot('none-1')).status, 404);
   store.markAttempt('mizrahi-1', new Date(Date.now() + 10_000).toISOString());
   store.markFailure('mizrahi-1', new Date(Date.now() + 10_000).toISOString(), 'NETWORK: newest attempt', 1);
-  const missing = await fetch(`${base}/api/failures/mizrahi-1`);
+  const missing = await shot('mizrahi-1');
   assert.equal(missing.status, 404, 'צילום ישן לא מוצג עבור ניסיון חדש');
   assert.match(missing.headers.get('content-type') ?? '', /text\/plain/);
-  assert.equal((await fetch(`${base}/api/failures/..%2F..%2Fetc`)).status, 400);
+  assert.equal((await shot('..%2F..%2Fetc')).status, 400);
   server.close(); store.close();
 });
 
@@ -174,7 +177,7 @@ test('מצב הדשבורד לא מציג מטמון עדכון שכבר הגי�
   const server = createApp(ctx).listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const state = await (await fetch(`${base}/api/state`)).json() as { update: unknown };
+  const state = await (await fetch(`${base}/api/state`, { headers: login(dir) })).json() as { update: unknown };
   assert.equal(state.update, null);
   server.close(); store.close();
 });

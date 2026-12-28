@@ -42,6 +42,7 @@ test('הממשק נשאר בתוך מערכת העיצוב', () => {
     const js = read(f);
     assert.doesNotMatch(js, /innerHTML|insertAdjacentHTML|document\.write/, `${f}: XSS`);
     assert.doesNotMatch(js, /(?<![.\w])(alert|confirm|prompt)\(/, `${f}: משתמשים ב-toast / ask`);
+    assert.doesNotMatch(js, /href: `\/|external\(`\//, `${f}: דף פנימי בלשונית חדשה פותח דפדפן במקום חלון התוכנה`);
     assert.doesNotMatch(js, /\breplaceChildren\((?!\.\.\.nodes)/, `${f}: משתמשים ב-fill, שלא מציג null`);
   }
 });

@@ -114,6 +114,17 @@ export function ask(title, text, ok, { danger = false } = {}) {
   });
 }
 
+/** תמונה מהשרת בתוך התוכנה. קישור רגיל היה פותח חלון דפדפן נפרד */
+export function showImage(title, src) {
+  const box = h('div', {}, h('img', { src, alt: title, style: 'display:block;max-width:100%;height:auto', onerror: () => fill(box, h('p', {}, 'הצילום כבר לא זמין. ייתכן שהאיסוף הצליח מאז.')) }));
+  const dlg = h('dialog', { 'aria-label': title, style: 'width:min(1100px,calc(100vw - 2*var(--s4)))' }, h('form', { method: 'dialog', class: 'stack' },
+    h('h2', {}, title), box, h('div', { class: 'actions' }, h('span', { class: 'spacer' }), h('button', { class: 'btn primary', autofocus: true }, 'סגירה'))));
+  dlg.addEventListener('close', () => dlg.remove());
+  document.body.append(dlg);
+  dlg.showModal();
+}
+export const failureShot = (src, text = 'צילום מסך של הכשל') => btn(text, 'small', () => showImage(`${text}: ${src.label}`, `/api/failures/${src.id}`));
+
 /** שומר קובץ ומחזיר הודעה, או null אם המשתמש ביטל. הצלחה מדווחת רק אחרי שהכתיבה הסתיימה */
 export async function saveFile(fileName, content, { type, ext, text }) {
   if (window.showSaveFilePicker) {

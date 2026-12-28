@@ -1,4 +1,4 @@
-import { h, fill, money, ago, dmy, plural, isFailed, api, send, sleep, waitJob, toast, feedback, act, btn, ask, field, avatar, providerIcon, logosChanged, saveFile, copy } from './ui.js';
+import { h, fill, money, ago, dmy, plural, isFailed, api, send, sleep, waitJob, toast, feedback, act, btn, ask, field, avatar, providerIcon, logosChanged, saveFile, copy, failureShot } from './ui.js';
 
 let S = null;
 let root = null;
@@ -146,7 +146,7 @@ function sourceRow(src, bankLabel) {
       h('div', {},
         h('div', { class: 'cluster' }, h('h3', {}, src.label), h('span', { class: 'muted small' }, [providerName(src.provider), src.kind === 'card' ? `יורד מ${bankLabel.get(src.fundingAccount) ?? 'חשבון שלא נמצא'}` : null].filter(Boolean).join(' · ')),
           src.paused ? tag('warn', 'מושהה') : failed ? tag('bad', 'האיסוף האחרון נכשל') : st?.lastSuccessAt ? tag('ok', `נאסף ${ago(st.lastSuccessAt)}`) : tag('', 'עוד לא נאסף'),
-          failed && st.failureScreenshotAvailable ? external(`/api/failures/${src.id}`, 'צילום מסך של הכשל', 'small') : null))),
+          failed && st.failureScreenshotAvailable ? failureShot(src) : null))),
     h('div', { class: 'cluster' },
       btn('בדוק חיבור', failed || !st?.lastSuccessAt ? '' : 'small', () => startJob(src, 'test'), { title: 'אוסף עכשיו נתונים מהמקור הזה' }),
       btn(failed ? 'פתח אימות' : 'כניסה ראשונה', failed || !st?.lastSuccessAt ? 'primary' : 'small', () => startJob(src, 'browser-login'),

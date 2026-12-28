@@ -76,7 +76,7 @@ try {
     $appProfile = Join-Path $Root 'data\app-window'
     $appWindows = @(Get-CimInstance Win32_Process | Where-Object {
         $_.Name -match '^(msedge|chrome|brave|vivaldi|opera)\.exe$' -and $_.CommandLine -and
-        $_.CommandLine -like "*$appProfile*" -and $_.CommandLine -like '*--app=http://localhost*'
+        $_.CommandLine -like "*$appProfile*" -and $_.CommandLine -match '--app=http://(localhost|127\.0\.0\.1)'
     })
     if ($appWindows.Count -eq 0) {
         Log "No CashWatch browser window found for profile: $appProfile"

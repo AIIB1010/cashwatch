@@ -9,6 +9,7 @@ import { addDays, todayIn } from '../src/engine/dates.ts';
 import { MockScrapeProvider } from '../src/scrape/mock.ts';
 import type { ScrapeProvider } from '../src/scrape/types.ts';
 import { createApp } from '../src/server.ts';
+import { mintTicket } from '../src/session.ts';
 import { openSettings } from '../src/settings.ts';
 
 const today = todayIn('Asia/Jerusalem');
@@ -28,7 +29,7 @@ async function withServer(fn: (call: Call, ctx: AppContext, dir: string) => Prom
   await new Promise((r) => server.once('listening', r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const call: Call = async (method, url, body) => {
-    const res = await fetch(base + url, { method, headers: { 'content-type': 'application/json', 'x-requested-with': 'cashwatch' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const res = await fetch(base + url, { method, headers: { 'content-type': 'application/json', 'x-requested-with': 'cashwatch', authorization: `CashWatch ${mintTicket(dir)}` }, body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: res.status, json: await res.json().catch(() => ({})) };
   };
   try { await fn(call, ctx, dir); } finally { server.close(); store.close(); }

@@ -76,7 +76,7 @@ const BLANK: Partial<Record<SealedTable, Row>> = { txns: { amount: 0 }, recurrin
 const FORECAST_TABLES = new Set<string>(['balances', 'txns', 'recurring', 'card_charge_overrides']);
 
 /** ערכי kv שנדרשים לפני פתיחת הנעילה, או שכבר מוצפנים/מגובבים בעצמם. כל השאר מוצפן */
-const PLAIN_KV = new Set(['config', 'secrets', 'api_token_hash', 'update_cache', 'update_notified', 'key_check', 'cleanup_pending', 'acl_applied']);
+const PLAIN_KV = new Set(['config', 'secrets', 'api_token_hash', 'update_cache', 'update_notified', 'key_check', 'cleanup_pending', 'acl_applied', 'sessions']);
 /** כל טבלאות הנתונים. kv מטופל בנפרד */
 const BACKUP_TABLES = [...(Object.keys(SEALED) as SealedTable[]), 'source_status', 'source_log'] as const;
 const ALLOWED: Record<string, string[]> = { 'txns.kind': ['bank', 'card'], 'txns.status': ['completed', 'pending'], 'recurring.kind': ['expense', 'income'] };

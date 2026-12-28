@@ -1,8 +1,11 @@
-import { timingSafeEqual } from 'node:crypto';
+import { timingSafeEqual, X509Certificate } from 'node:crypto';
+import fs from 'node:fs';
 import { isIP } from 'node:net';
+import { createSecureContext } from 'node:tls';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { AppContext } from './app.ts';
 import type { Config } from './config.ts';
+import type { Sessions } from './session.ts';
 import { Throttle } from './throttle.ts';
 
 const hostOf = (raw: string | undefined): string | null => {
@@ -30,7 +33,7 @@ const deny = (req: Request, res: Response, code: number, error: string) => (isAp
 export function hostGuard(ctx: AppContext): RequestHandler {
   return (req, res, next) => {
     if (hostAllowed(req.headers.host, ctx.config.dashboard)) return next();
-    deny(req, res, 421, 'הכתובת הזו לא מורשית לגשת ל-CashWatch. פתח דרך http://localhost, או הוסף את שם המחשב בהגדרות ← "API ואינטגרציות" ← "שמות מורשים".');
+    deny(req, res, 421, 'הכתובת הזו לא מורשית לגשת ל-CashWatch. פתח את CashWatch מהאייקון שליד השעון, או הוסף את שם המחשב בהגדרות ← "API ואינטגרציות" ← "שמות מורשים".');
   };
 }
 
@@ -44,12 +47,43 @@ export function sameOriginGuard(req: Request, res: Response, next: NextFunction)
   res.status(403).json({ error: 'בקשה מאתר אחר נחסמה' });
 }
 
-/** סיסמת דשבורד (אופציונלית). נבדקת בכל בקשה, גם במצב נעול, כי היא יכולה להתגלות רק אחרי פתיחת הנעילה */
-export function passwordGuard(ctx: AppContext, now?: () => number): RequestHandler {
+/** המגש מזהה לפי הכותרת הזו חלון שמחכה לכניסה */
+const LOGIN_TITLE = 'כניסה ל-CashWatch';
+// הדף מתרענן לבד, כך שחלון שנשאר פתוח ממשיך ברגע שנכנסים דרך האייקון
+const LOGIN_PAGE = `<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><meta http-equiv="refresh" content="5;url=/"><title>${LOGIN_TITLE}</title></head>
+<body style="font:1.1rem/1.6 system-ui,sans-serif;max-width:34rem;margin:15vh auto;padding:0 1.5rem"><h1 style="font-size:1.5rem">${LOGIN_TITLE}</h1>
+<p>כדי שמשתמשים אחרים במחשב לא יראו את הנתונים שלך, נכנסים דרך האייקון של CashWatch: לחיצה כפולה על האייקון ליד השעון, או על קיצור הדרך בשולחן העבודה.</p>
+<p>הפעלת את CashWatch מהטרמינל? הרץ <code dir="ltr">npm run open</code> באותה תיקייה.</p></body></html>`;
+
+/** הכתובת שהאייקון פותח: כרטיס חד-פעמי מוחלף בעוגייה */
+export function openRoute(sessions: Sessions): RequestHandler {
+  return (req, res) => {
+    // מממשים תמיד קודם: כרטיס שנשאר תקף בחלון שכבר מחובר היה מכניס את מי שמצא אותו
+    const redeemed = sessions.redeem(req.query.ticket);
+    // רענון או שחזור חלון חוזרים לכאן עם כרטיס שכבר מומש
+    if (sessions.valid(req, res)) return res.redirect(303, '/');
+    if (!redeemed) return void res.status(401).type('html').send(LOGIN_PAGE);
+    sessions.start(req, res);
+    res.redirect(303, '/');
+  };
+}
+
+/**
+ * מי מורשה: כניסה דרך האייקון, כרטיס חד-פעמי בכותרת (המגש), או סיסמת דשבורד אם הוגדרה.
+ * נבדק בכל בקשה, גם במצב נעול, כי סיסמת הדשבורד יכולה להתגלות רק אחרי פתיחת הנעילה.
+ */
+export function loginGuard(ctx: AppContext, sessions: Sessions, now?: () => number): RequestHandler {
   const byIp = new Map<string, Throttle>();
   return (req, res, next) => {
+    if (sessions.valid(req, res)) return next();
+    if (req.headers.authorization?.startsWith('CashWatch ') && sessions.redeem(req.headers.authorization.slice(10))) return next();
     const password = ctx.secrets.dashboardPassword;
-    if (!password) return next();
+    if (!password) {
+      if (isApi(req)) return void res.status(401).json({ error: 'הכניסה פגה. פתח את CashWatch מהאייקון שליד השעון.', login: true });
+      // העוגייה שייכת ל-127.0.0.1, ולכן סימנייה ישנה ל-localhost עוברת לשם
+      if (req.method === 'GET' && hostOf(req.headers.host) === 'localhost' && isLoopbackHost(req.socket.localAddress?.replace('::ffff:', '') ?? '')) return res.redirect(302, `http://127.0.0.1:${req.socket.localPort}/`);
+      return void res.status(401).type('html').send(LOGIN_PAGE);
+    }
     const ip = req.socket.remoteAddress ?? '';
     const throttle = byIp.get(ip) ?? new Throttle(now);
     const wait = throttle.waitSeconds();
@@ -76,12 +110,47 @@ export function lockGuard(ctx: AppContext): RequestHandler {
   };
 }
 
-/** האזנה מחוץ למחשב הזה דורשת סיסמה. בלי סיסמה חוזרים ל-127.0.0.1 במקום לחשוף את הנתונים לרשת */
-export function safeListenHost(ctx: AppContext): string {
-  const { host } = ctx.config.dashboard;
-  if (isLoopbackHost(host.replace(/^\[|\]$/g, '')) || ctx.secrets.dashboardPassword) return host;
-  ctx.log(ctx.settings?.locked
-    ? '⚠️ המערכת נעולה וסיסמת הדשבורד לא ידועה עדיין, ולכן ההאזנה היא רק במחשב הזה. להאזנה ברשת גם במצב נעול הגדר את משתנה הסביבה DASHBOARD_PASSWORD.'
-    : `⚠️ dashboard.host הוא ${host} אבל לא הוגדרה סיסמת דשבורד. מאזין רק במחשב הזה (127.0.0.1). הגדר DASHBOARD_PASSWORD כדי לפתוח לרשת.`);
-  return '127.0.0.1';
+export interface TlsFiles { cert: string; key: string }
+export interface ListenPlan {
+  /** כתובת ה-HTTP. מחוץ למחשב הזה רק בהיתר מפורש */
+  host: string;
+  /** האזנה מוצפנת לרשת, בפורט נפרד */
+  tls?: TlsFiles & { host: string; port: number };
+  /** למה הגישה מהרשת לא נפתחה */
+  problem?: string;
+}
+
+/** קורא את התעודה ובודק שהיא תקפה ומתאימה למפתח. זורק הסבר בעברית */
+export function loadTls(files: TlsFiles, now = Date.now()): { cert: Buffer; key: Buffer; minVersion: 'TLSv1.3' } {
+  let cert: Buffer, key: Buffer;
+  try { cert = fs.readFileSync(files.cert); key = fs.readFileSync(files.key); }
+  catch (e) { throw new Error(`לא הצלחתי לקרוא את קובץ התעודה או המפתח (${(e as NodeJS.ErrnoException).code ?? e})`); }
+  let expires: number;
+  try { createSecureContext({ cert, key }); expires = Date.parse(new X509Certificate(cert).validTo); }
+  catch { throw new Error('התעודה או המפתח פגומים, או שהם לא שייכים זה לזה'); }
+  if (expires < now) throw new Error(`תוקף התעודה פג ב-${new Date(expires).toISOString().slice(0, 10)}`);
+  return { cert, key, minVersion: 'TLSv1.3' };
+}
+
+/**
+ * גישה מהרשת דורשת גם סיסמה וגם הצפנה, כי בלי הצפנה מי שמאזין לרשת קורא את הסיסמה ואת הנתונים.
+ * אם חסר משהו נשארים ב-127.0.0.1 ומסבירים, ולא חושפים.
+ */
+export function listenPlan(ctx: AppContext, env: NodeJS.ProcessEnv = process.env): ListenPlan {
+  const host = (env.CASHWATCH_HOST || ctx.config.dashboard.host).replace(/^\[|\]$/g, '');
+  if (isLoopbackHost(host)) return { host };
+  const local = (problem: string): ListenPlan => ({ host: '127.0.0.1', problem: `הגישה מהרשת כבויה, והדשבורד זמין רק במחשב הזה. ${problem}` });
+  if (!ctx.secrets.dashboardPassword) {
+    return local(ctx.settings?.locked
+      ? 'CashWatch נעול, וסיסמת הדשבורד עוד לא ידועה. כדי שהגישה תעבוד גם במצב נעול, מגדירים אותה במשתנה הסביבה DASHBOARD_PASSWORD.'
+      : 'חסרה סיסמת דשבורד: מגדירים את משתנה הסביבה DASHBOARD_PASSWORD ומפעילים מחדש.');
+  }
+  // רק כשמשהו אחר מצפין או מבודד: פרוקסי עם HTTPS, או קונטיינר שהפורט שלו פתוח רק במחשב המארח
+  if (env.CASHWATCH_ALLOW_HTTP === '1') return { host };
+  const files = { cert: env.CASHWATCH_TLS_CERT ?? '', key: env.CASHWATCH_TLS_KEY ?? '' };
+  if (!files.cert || !files.key) return local('חסרה הצפנה, ובלעדיה אפשר ליירט ברשת את הסיסמה ואת הנתונים. איך מגדירים: docs/SECURITY.md, "גישה ממכשיר אחר".');
+  const port = Number(env.CASHWATCH_TLS_PORT || 8443);
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || port === ctx.config.dashboard.port) return local(`הפורט ב-CASHWATCH_TLS_PORT לא תקין או כבר בשימוש של הדשבורד: ${env.CASHWATCH_TLS_PORT ?? port}.`);
+  try { loadTls(files); } catch (e) { return local(`${(e as Error).message}.`); }
+  return { host: '127.0.0.1', tls: { ...files, host, port } };
 }

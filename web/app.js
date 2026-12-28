@@ -1,4 +1,4 @@
-import { $, s, h, fill, ils, money, dm, dmy, ago, plural, isFailed, api, send, waitJob, toast, feedback, act, btn, ask, table, emptyTable, icon, providerIcon } from './ui.js';
+import { $, s, h, fill, ils, money, dm, dmy, ago, plural, isFailed, api, send, waitJob, toast, feedback, act, btn, ask, table, emptyTable, icon, providerIcon, failureShot } from './ui.js';
 import { renderSettings } from './settings.js';
 import { renderTxns, refreshTxns } from './txns.js';
 
@@ -44,7 +44,10 @@ const userBusy = () => !!document.querySelector('dialog[open]') || [...$('dashVi
 /** טוען מצב ומצייר רק כשהנתונים השתנו (מונע הבהוב) */
 async function load(force = false) {
   let next;
-  try { next = await api('/api/state'); } catch (e) { showOffline(e); throw e; }
+  try { next = await api('/api/state'); } catch (e) {
+    if (e.body?.login) location.reload(); // הכניסה פגה: השרת מציג איך נכנסים, והנתונים יורדים מהמסך
+    showOffline(e); throw e;
+  }
   $('offline').hidden = true;
   if (next.locked) {
     if (state) location.reload(); // השרת ננעל מחדש: מנקים מהמסך את הנתונים הקודמים
@@ -183,7 +186,7 @@ function alertCard(a) {
       rest.length ? h('details', {}, h('summary', {}, 'פרטים'), h('pre', {}, rest.join('\n'))) : null,
       h('div', { class: 'cluster' },
         failedSource ? editLink(failedSource, 'לטיפול בהגדרות') : alertActions(a),
-        failedSource?.failureScreenshotAvailable ? h('a', { class: 'btn small', href: `/api/failures/${failedSource.id}`, target: '_blank', rel: 'noopener' }, 'צילום מסך של הכשל') : null,
+        failedSource?.failureScreenshotAvailable ? failureShot(failedSource) : null,
         btn('התעלמות', 'small', async () => {
           await send('POST', `/api/alerts/${encodeURIComponent(a.key)}/ignore`);
           await load(true);
@@ -524,7 +527,7 @@ function renderSources() {
         : src.lastSuccessAt ? h('span', { class: 'tag ok' }, 'תקין') : h('span', { class: 'tag' }, 'עוד לא נאסף'),
       ago(src.lastSuccessAt), ago(src.lastAttemptAt),
       tries.length ? h('span', { class: 'dots', role: 'img', 'aria-label': `${good} מתוך ${tries.length} הצליחו` }, tries.map((a) => h('span', { class: `dot ${a.ok ? 'ok' : 'bad'}`, title: `${ago(a.at)}: ${a.ok ? 'הצליח' : `נכשל (${a.errorType})`}` }))) : null,
-      h('div', { class: 'cluster' }, refreshSource(src), src.failureScreenshotAvailable && failing(src) ? h('a', { class: 'btn small', href: `/api/failures/${src.id}`, target: '_blank', rel: 'noopener' }, 'צילום הכשל') : null, editLink(src))] };
+      h('div', { class: 'cluster' }, refreshSource(src), src.failureScreenshotAvailable && failing(src) ? failureShot(src, 'צילום הכשל') : null, editLink(src))] };
   }));
   renderRuns();
 }

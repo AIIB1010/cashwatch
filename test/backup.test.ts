@@ -9,6 +9,7 @@ import { applyBackup, autoBackup, AUTO_BACKUP_NAME, buildBackupData, decryptBack
 import { Store, type StoreHooks } from '../src/db.ts';
 import { MockScrapeProvider } from '../src/scrape/mock.ts';
 import { createApp } from '../src/server.ts';
+import { mintTicket } from '../src/session.ts';
 import { Settings } from '../src/settings.ts';
 
 const PASS = 'backup-pass-123';
@@ -160,10 +161,11 @@ test('API: שמירה, בדיקה לפני החלפה ושחזור; נעול, CS
   const server = createApp(ctx).listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/backup`;
-  const post = async (p: string, body: unknown, headers: Record<string, string> = { 'X-Requested-With': 'cashwatch' }) => { const r = await fetch(`${base}/${p}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) }); return { status: r.status, body: await r.json() as any }; };
+  const post = async (p: string, body: unknown, headers: Record<string, string> = { 'X-Requested-With': 'cashwatch' }) => { const r = await fetch(`${base}/${p}`, { method: 'POST', headers: { 'Content-Type': 'application/json', authorization: `CashWatch ${mintTicket(a.dataDir)}`, ...headers }, body: JSON.stringify(body) }); return { status: r.status, body: await r.json() as any }; };
   try {
     assert.equal((await post('export', { passphrase: 'short' })).status, 400);
     assert.equal((await post('export', { passphrase: PASS }, {})).status, 403);
+    assert.equal((await post('export', { passphrase: PASS }, { 'X-Requested-With': 'cashwatch', authorization: 'none' })).status, 401, 'משתמש אחר במחשב לא מוציא סיסמאות');
     const out = await post('export', { passphrase: PASS });
     assert.match(out.body.fileName, /^cashwatch-backup-\d{4}-\d{2}-\d{2}\.enc$/);
     a.store.replaceTxns('b1', 'bank', '2026-01-01', [txn('2026-12-20', 1, 'חדש')]);

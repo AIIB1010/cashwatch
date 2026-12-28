@@ -6,6 +6,7 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { openSettings } from '../src/settings.ts';
 import { createApp } from '../src/server.ts';
+import { mintTicket } from '../src/session.ts';
 import { MockScrapeProvider } from '../src/scrape/mock.ts';
 import { createApiToken, revokeApiToken, txnsToCsv } from '../src/apiV1.ts';
 import { collectNewTxns, sendWebhook, signBody } from '../src/webhooks.ts';
@@ -25,7 +26,7 @@ async function withApi(fn: (call: (p: string, init?: RequestInit) => Promise<{ s
   await new Promise((r) => server.once('listening', r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const call = async (p: string, init?: RequestInit) => {
-    const res = await fetch(base + p, init);
+    const res = await fetch(base + p, init ?? (p.startsWith('/api/v1/') ? {} : { headers: { authorization: `CashWatch ${mintTicket(dir)}` } }));
     const buf = Buffer.from(await res.arrayBuffer());
     const text = buf.toString('utf8').replace(/^\uFEFF/, '');
     (call as any).lastBuf = buf;
@@ -130,13 +131,14 @@ test('נעילה בסיסמה בשרת: state מדווח locked, עריכת הג
   const server = createApp(ctx).listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const post = (p: string, body: unknown, method = 'POST') => fetch(base + p, { method, headers: { 'content-type': 'application/json', 'x-requested-with': 'cashwatch' }, body: JSON.stringify(body) });
+  const login = () => ({ authorization: `CashWatch ${mintTicket(dir)}` });
+  const post = (p: string, body: unknown, method = 'POST') => fetch(base + p, { method, headers: { 'content-type': 'application/json', 'x-requested-with': 'cashwatch', ...login() }, body: JSON.stringify(body) });
   try {
-    assert.equal((await (await fetch(base + '/api/state')).json() as any).locked, true);
+    assert.equal((await (await fetch(base + '/api/state', { headers: login() })).json() as any).locked, true);
     assert.equal((await post('/api/settings/notifications', { desktop: { enabled: true } }, 'PUT')).status, 423);
     assert.equal((await post('/api/unlock', { passphrase: 'bad bad bad' })).status, 401);
     assert.equal((await post('/api/unlock', { passphrase: 'correct horse' })).status, 200);
-    assert.equal((await (await fetch(base + '/api/state')).json() as any).locked, false);
+    assert.equal((await (await fetch(base + '/api/state', { headers: login() })).json() as any).locked, false);
     assert.equal((await post('/api/settings/notifications', { desktop: { enabled: true } }, 'PUT')).status, 200);
   } finally { server.close(); store.close(); }
 });

@@ -3,10 +3,12 @@ services:
   cashwatch:
     build: .
     restart: unless-stopped
-    ports: ["127.0.0.1:8080:8080"]   # לגישה מהרשת הביתית: "8080:8080" + dashboard.host=0.0.0.0 + DASHBOARD_PASSWORD
+    ports: ["127.0.0.1:8080:8080"]   # אל תוריד את 127.0.0.1: החיבור כאן לא מוצפן. לגישה ממכשיר אחר: docs/SECURITY.md
     environment:
       CASHWATCH_NO_OPEN: "1"
-      # DASHBOARD_PASSWORD: "בחר-סיסמה"
+      CASHWATCH_HOST: "0.0.0.0"      # בתוך הקונטיינר בלבד. בלי זה הפורט שלמעלה לא מגיע לתוכנה
+      CASHWATCH_ALLOW_HTTP: "1"
+      DASHBOARD_PASSWORD: "${DASHBOARD_PASSWORD:?הגדר DASHBOARD_PASSWORD בקובץ .env}"
     volumes:
       - ./data:/data
     shm_size: "1gb"

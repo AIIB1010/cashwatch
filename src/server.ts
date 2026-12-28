@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import https from 'node:https';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dns from 'node:dns/promises';
@@ -10,7 +11,8 @@ import { registerTransactions } from './transactions.ts';
 import { addDays, todayIn } from './engine/dates.ts';
 import { openDashboardWindow } from './openApp.ts';
 import { isRunDue } from './schedule.ts';
-import { hostGuard, lockGuard, passwordGuard, safeListenHost, sameOriginGuard } from './access.ts';
+import { hostGuard, listenPlan, loadTls, lockGuard, loginGuard, openRoute, sameOriginGuard, type ListenPlan } from './access.ts';
+import { ensureAccessKey, openUrl, Sessions } from './session.ts';
 import { balanceHints, hasFailureScreenshot } from './diagnostics.ts';
 import { registerSettingsApi } from './settingsApi.ts';
 import { ThrottledError } from './throttle.ts';
@@ -83,7 +85,9 @@ export function createApp(ctx: AppContext, hooks: { onScheduleChange?: () => voi
   // API פתוח (v1) – מאומת בטוקן משלו, לכן מורכב לפני סיסמת הדשבורד
   app.use('/api/v1', apiV1Router(ctx));
 
-  app.use(passwordGuard(ctx));
+  const sessions = new Sessions(ctx.store, ctx.dataDir);
+  app.get('/open', openRoute(sessions));
+  app.use(loginGuard(ctx, sessions));
 
   // הגנת CSRF: פעולות שמשנות מצב דורשות כותרת מותאמת (מכריחה preflight, שנחסם בבקשות cross-site)
   app.use('/api', (req: Request, res: Response, next: NextFunction) => {
@@ -347,6 +351,25 @@ async function isOnline(): Promise<boolean> {
   } catch { return false; }
 }
 
+/** האזנה מוצפנת לרשת. כשל כאן לא מפיל את הדשבורד המקומי */
+export function startTls(app: express.Express, tls: NonNullable<ListenPlan['tls']>, problem: (m: string) => void, log: (m: string) => void): https.Server {
+  const server = https.createServer(loadTls(tls), app);
+  server.on('error', (e: NodeJS.ErrnoException) => problem(`הגישה מהרשת לא נפתחה: ${e.code === 'EADDRINUSE' ? `פורט ${tls.port} תפוס` : e.message}. הדשבורד במחשב הזה עובד כרגיל.`));
+  server.listen(tls.port, tls.host, () => log(`🔐 גישה מהרשת: https, פורט ${tls.port}`));
+  // תעודה שחודשה נטענת בלי הפעלה מחדש. תעודה פגומה לא מחליפה את הקיימת
+  const stamp = () => [tls.cert, tls.key].map((f) => fs.statSync(f, { throwIfNoEntry: false })?.mtimeMs).join();
+  let loaded = stamp();
+  const reload = setInterval(() => {
+    const now = stamp();
+    if (now === loaded) return;
+    try { server.setSecureContext(loadTls(tls)); loaded = now; log('🔐 התעודה החדשה נטענה'); }
+    catch (e) { loaded = now; problem(`התעודה החדשה לא נטענה: ${(e as Error).message}. ממשיכים עם הקודמת.`); }
+  }, 3600_000);
+  reload.unref();
+  server.on('close', () => clearInterval(reload));
+  return server;
+}
+
 /**
  * הפעלת השרת + מתזמן חכם: כל 5 דקות בודק אם הגיע הזמן לבדיקה יומית.
  * מצב auto: פעם ביום, ברגע שהמחשב דלוק (אין שעה קבועה). אם המחשב היה כבוי/במצב שינה – ירוץ ברגע שיתעורר.
@@ -354,18 +377,25 @@ async function isOnline(): Promise<boolean> {
 export function startServer(ctx: AppContext): { close: () => void } {
   const app = createApp(ctx);
   const { port } = ctx.config.dashboard;
-  const host = safeListenHost(ctx);
+  ensureAccessKey(ctx.dataDir);
+  const plan = listenPlan(ctx);
+  const { host } = plan;
+  const netProblem = (m: string) => { ctx.log(`⚠️ ${m}`); ctx.settings?.warnings.push(m); };
+  if (plan.problem) netProblem(plan.problem);
   flushStoreNotices(ctx);
-  const server = app.listen(port, host, () => {
-    const url = `http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`;
+  const server = app.listen(port, host, (err?: Error) => {
+    if (err) return; // מטופל ב-server.on('error')
+    const url = `http://${host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host.includes(':') ? `[${host}]` : host}:${port}`;
     ctx.log(`📊 דשבורד: ${url}`);
     if (!ctx.settings?.locked) startupCleanup(ctx);
     else {
       ctx.log('🔒 המערכת נעולה בסיסמה – פתח את CashWatch והזן סיסמה כדי שהבדיקות יחזרו לרוץ');
       void import('./notify/desktop.ts').then((m) => m.sendDesktopNotification('CashWatch נעול', 'פתח את CashWatch והזן את סיסמת הנעילה כדי שהבדיקות האוטומטיות יתחילו')).catch(() => {});
     }
-    if (!process.env.CASHWATCH_NO_OPEN && !ctx.config.dashboard.headless && process.stdout.isTTY && ['win32', 'darwin'].includes(process.platform)) openDashboardWindow(url, ctx.dataDir);
+    if (!process.env.CASHWATCH_NO_OPEN && !ctx.config.dashboard.headless && process.stdout.isTTY && ['win32', 'darwin'].includes(process.platform)) openDashboardWindow(openUrl(url, ctx.dataDir), ctx.dataDir);
+    else if (process.stdout.isTTY) console.log('כדי להיכנס לדשבורד: npm run open'); // הקישור עצמו לא נכתב ליומן
   });
+  const tlsServer = plan.tls ? startTls(app, plan.tls, netProblem, ctx.log) : null;
 
   server.on('error', (e: NodeJS.ErrnoException) => {
     if (e.code === 'EADDRINUSE') {
@@ -436,5 +466,5 @@ export function startServer(ctx: AppContext): { close: () => void } {
   const first = disabled ? null : setTimeout(tick, 90_000); // מחכים דקה וחצי אחרי עליית המחשב/הרשת
   const every = disabled ? null : setInterval(tick, 5 * 60_000);
   ctx.log(ctx.config.schedule.mode === 'auto' ? '⏰ מצב אוטומטי: בדיקה אחת ביום, ברגע שהמחשב דלוק' : `⏰ בדיקה בשעות קבועות: ${ctx.config.schedule.times.join(', ')} (ואם המחשב היה כבוי – ברגע שיידלק)`);
-  return { close: () => { if (first) clearTimeout(first); if (every) clearInterval(every); if (updFirst) clearTimeout(updFirst); if (updEvery) clearInterval(updEvery); server.close(); } };
+  return { close: () => { if (first) clearTimeout(first); if (every) clearInterval(every); if (updFirst) clearTimeout(updFirst); if (updEvery) clearInterval(updEvery); server.close(); tlsServer?.close(); } };
 }

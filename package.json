@@ -12,6 +12,7 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/src/cli.js serve",
     "dev": "tsx src/cli.ts serve",
+    "open": "tsx src/cli.ts open",
     "run-once": "tsx src/cli.ts run",
     "demo": "tsx src/cli.ts demo",
     "check-config": "tsx src/cli.ts check-config",
@@ -27,6 +28,7 @@
     "israeli-bank-scrapers": "6.13.3",
     "node-cron": "^4.6.0",
     "nodemailer": "^10.3.1",
+    "tsx": "^4.23.15",
     "yaml": "^2.9.1",
     "zod": "^4.6.7"
   },
@@ -35,7 +37,6 @@
     "@types/express": "^5.0.6",
     "@types/node": "^22.0.0",
     "@types/nodemailer": "^8.0.2",
-    "tsx": "^4.23.15",
     "typescript": "^5.9.0"
   },
   "overrides": {

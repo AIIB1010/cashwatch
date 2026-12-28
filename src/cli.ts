@@ -18,6 +18,8 @@ import { RealScrapeProvider } from './scrape/real.ts';
 import { LOGIN_URLS } from './scrape/profile.ts';
 import { ERROR_HINTS } from './scrape/types.ts';
 import { startServer } from './server.ts';
+import { openDashboardWindow } from './openApp.ts';
+import { openUrl } from './session.ts';
 
 let log = (m: string) => console.log(`${new Date().toISOString().slice(11, 19)} ${m}`);
 
@@ -47,16 +49,26 @@ function realContext(): AppContext {
 
 async function cmdServe() {
   const ctx = realContext();
-  const server = startServer(ctx);
-  const stop = () => { server.close(); ctx.settings?.dispose(); process.exit(0); };
-  process.once('SIGTERM', stop);
-  process.once('SIGINT', stop);
+  // לפני ההאזנה, כי מי שקורא את מפתח הגישה נכנס לדשבורד.
   // פעם אחת לכל תיקייה: הרשאות Windows נשמרות, וקבצים חדשים יורשים אותן
   if (process.platform === 'win32' && ctx.store.getKv('acl_applied') !== ctx.dataDir) {
     const problem = await restrictDataDir(ctx.dataDir);
     if (problem) { ctx.log(`⚠️ ${problem}`); ctx.settings?.warnings.push(problem); }
     else ctx.store.setKv('acl_applied', ctx.dataDir);
   }
+  const server = startServer(ctx);
+  const stop = () => { server.close(); ctx.settings?.dispose(); process.exit(0); };
+  process.once('SIGTERM', stop);
+  process.once('SIGINT', stop);
+}
+
+/** פותח את הדשבורד של שרת שכבר רץ, ומדפיס קישור חד-פעמי למי שאין לו חלון */
+async function cmdOpen() {
+  const { config, paths } = loadAll();
+  const base = `http://127.0.0.1:${config.dashboard.port}`;
+  await fetch(base, { signal: AbortSignal.timeout(5000), redirect: 'manual' }).catch(() => { throw new Error('CashWatch לא רץ. הפעל אותו קודם: npm run dev'); });
+  openDashboardWindow(openUrl(base, paths.dataDir), paths.dataDir);
+  console.log(`אם לא נפתח חלון, פתח את הקישור הזה בדפדפן. הוא עובד פעם אחת, במשך 5 דקות:\n${openUrl(base, paths.dataDir)}`);
 }
 
 async function cmdRun() {
@@ -226,7 +238,7 @@ async function cmdRestoreBackup() {
 const [cmd, arg] = process.argv.slice(2).filter((a) => a !== '--show');
 if (process.argv.includes('--show')) process.env.CASHWATCH_SHOW_BROWSER = '1';
 const commands: Record<string, () => Promise<void>> = {
-  serve: cmdServe, run: cmdRun, 'check-config': cmdCheckConfig, 'test-notify': cmdTestNotify,
+  serve: cmdServe, open: cmdOpen, run: cmdRun, 'check-config': cmdCheckConfig, 'test-notify': cmdTestNotify,
   mcp: async () => (await import('./mcp.ts')).runMcpStdio(),
   'otp-setup': () => cmdOtpSetup(arg), 'test-connection': () => cmdTestConnection(arg), 'browser-login': () => cmdBrowserLogin(arg, process.argv[4]), demo: cmdDemo, 'restore-backup': cmdRestoreBackup,
 };

@@ -6,29 +6,79 @@ Add-Type -AssemblyName System.Drawing
 
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $port = 8080
-$url  = "http://localhost:$port"
+# כתובת מפורשת ולא localhost: שם יכול להגיע ל-::1, ומשתמש אחר במחשב יכול להאזין שם
+$url  = "http://127.0.0.1:$port"
+$dataDir = if ($env:CASHWATCH_DATA) { [IO.Path]::Combine($root, $env:CASHWATCH_DATA) } else { Join-Path $root 'data' }
+
+# כרטיס כניסה חד-פעמי, חתום במפתח שרק המשתמש הזה יכול לקרוא. אותו חישוב כמו mintTicket ב-src/session.ts
+function New-Ticket {
+  $file = Join-Path $dataDir '.access-key'
+  $hex = ([IO.File]::ReadAllText($file)).Trim()
+  if ($hex -notmatch '^[0-9a-f]{64}$') { throw "קובץ הגישה פגום: $file" }
+  $key = [byte[]]@(for ($i = 0; $i -lt 64; $i += 2) { [Convert]::ToByte($hex.Substring($i, 2), 16) })
+  $nonce = New-Object byte[] 16
+  $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+  try { $rng.GetBytes($nonce) } finally { $rng.Dispose() }
+  $toHex = { param($bytes) -join ($bytes | ForEach-Object { $_.ToString('x2') }) }
+  $payload = "$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()).$(& $toHex $nonce)"
+  $hmac = New-Object Security.Cryptography.HMACSHA256 (, $key)
+  try { $sig = $hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes("cashwatch-open:v1:$payload")) } finally { $hmac.Dispose() }
+  "$payload.$(& $toHex $sig)"
+}
 
 function Test-Server {
   try { $c = New-Object Net.Sockets.TcpClient; $c.Connect('127.0.0.1', $port); $c.Close(); return $true } catch { return $false }
 }
+# דפדפנים שיודעים לפתוח חלון תוכנה, כולל התקנות במיקום לא רגיל. אותו סדר כמו ב-src/scrape/browsers.ts
+function Get-AppBrowsers {
+  $roots = @(${env:ProgramFiles(x86)}, $env:ProgramFiles, $env:LOCALAPPDATA)
+  $edge = 'Microsoft\Edge\Application\msedge.exe'; $chrome = 'Google\Chrome\Application\chrome.exe'
+  $paths = @("$($roots[0])\$edge", "$($roots[1])\$chrome", "$($roots[1])\$edge", "$($roots[0])\$chrome", "$($roots[2])\$chrome")
+  foreach ($rel in 'BraveSoftware\Brave-Browser\Application\brave.exe', 'Vivaldi\Application\vivaldi.exe', 'Chromium\Application\chrome.exe') {
+    $paths += $roots | ForEach-Object { "$_\$rel" }
+  }
+  $paths += "$($roots[2])\Programs\Opera\opera.exe"
+  foreach ($key in 'HKCU:\SOFTWARE\Clients\StartMenuInternet', 'HKLM:\SOFTWARE\Clients\StartMenuInternet') {
+    $paths += Get-ChildItem $key -ErrorAction SilentlyContinue | ForEach-Object {
+      $cmd = (Get-ItemProperty "$($_.PSPath)\shell\open\command" -ErrorAction SilentlyContinue).'(default)'
+      if ($cmd -match '^"?([^"]+?\\(?:msedge|chrome|brave|vivaldi|opera|chromium)\.exe)') { $Matches[1] }
+    }
+  }
+  $paths | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique
+}
+
+# חלון שכבר פתוח עולה לחזית, במקום לפתוח עוד אחד
+function Show-ExistingWindow([string]$appProfile) {
+  try {
+    $ids = @(Get-CimInstance Win32_Process -Filter "CommandLine LIKE '%--app=http://localhost%' OR CommandLine LIKE '%--app=http://127.0.0.1%'" | Where-Object { $_.CommandLine.IndexOf($appProfile, [StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object { $_.ProcessId })
+    if (-not $ids.Count) { return $false }
+    $w = Get-Process -Id $ids -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+    if (-not $w) { return $false }
+    # חלון שמחכה לכניסה (LOGIN_TITLE ב-src/access.ts): פותחים חדש עם כרטיס, והישן נכנס אחריו לבד
+    if ($w.MainWindowTitle -like '*כניסה ל-CashWatch*') { return $false }
+    if (-not ('CashWatch.Win' -as [type])) {
+      Add-Type -Namespace CashWatch -Name Win -MemberDefinition '[DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);'
+    }
+    if ([CashWatch.Win]::IsIconic($w.MainWindowHandle)) { [void][CashWatch.Win]::ShowWindow($w.MainWindowHandle, 9) }
+    [void][CashWatch.Win]::SetForegroundWindow($w.MainWindowHandle)
+    return $true
+  } catch { return $false }
+}
+
 function Open-Dashboard([string]$hash = '') {
-  $target = if ($hash) { "$url/$hash" } else { $url }
-  # חלון "אפליקציה" נקי (בלי לשוניות/כתובת) עם פרופיל נפרד; אם אין Edge/Chrome – דפדפן ברירת המחדל
-  $appProfile = Join-Path $root 'data\app-window'
-  $candidates = @(
-    "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
-    "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
-    "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe",
-    "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
-    "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe",
-    "$env:ProgramFiles\BraveSoftware\Brave-Browser\Application\brave.exe",
-    "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\Application\brave.exe",
-    "$env:LOCALAPPDATA\Vivaldi\Application\vivaldi.exe",
-    "$env:LOCALAPPDATA\Programs\Opera\opera.exe"
-  )
-  $b = $candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
-  if ($b) { Start-Process $b -ArgumentList "--app=$target", "--user-data-dir=`"$appProfile`"", '--window-size=1320,900', '--no-first-run', '--no-default-browser-check' }
-  else { Start-Process $target }
+  # חלון תוכנה (בלי לשוניות וכתובת) עם פרופיל נפרד. אם דפדפן אחד לא נפתח, עוברים לבא
+  $appProfile = Join-Path $dataDir 'app-window'
+  if (-not $hash -and (Show-ExistingWindow $appProfile)) { return }
+  # בלי כרטיס נפתח דף שמסביר איך להיכנס
+  $target = try { "$url/open?ticket=$(New-Ticket)$hash" } catch { "$url/$hash" }
+  foreach ($b in Get-AppBrowsers) {
+    try {
+      Start-Process $b -ArgumentList "--app=$target", "--user-data-dir=`"$appProfile`"", '--window-size=1320,900', '--no-first-run', '--no-default-browser-check'
+      return
+    } catch { }
+  }
+  # אין במחשב דפדפן שתומך בחלון תוכנה
+  Start-Process $target
 }
 
 # מופע יחיד: אם כבר רץ – רק פותחים את חלון הדשבורד
@@ -103,7 +153,7 @@ $settings.add_Click({ Open-Dashboard '#settings' })
 $refresh = $menu.Items.Add('רענן נתונים עכשיו')
 $refresh.add_Click({
   try {
-    Invoke-RestMethod -Method Post -Uri "$url/api/run" -Headers @{ 'X-Requested-With' = 'cashwatch' } -ContentType 'application/json' -Body '{}' | Out-Null
+    Invoke-RestMethod -Method Post -Uri "$url/api/run" -Headers @{ 'X-Requested-With' = 'cashwatch'; Authorization = "CashWatch $(New-Ticket)" } -ContentType 'application/json' -Body '{}' | Out-Null
     $tray.ShowBalloonTip(3000, 'CashWatch', 'מתחיל לרענן נתונים...', 'Info')
   } catch { $tray.ShowBalloonTip(3000, 'CashWatch', 'לא הצלחתי להתחיל רענון (ייתכן שרענון כבר רץ).', 'Warning') }
 })
