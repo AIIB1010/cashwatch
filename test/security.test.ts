@@ -309,7 +309,16 @@ test('הרשאות תיקיית הנתונים ב-Windows אמיתי: רק המ�
   const dir = tmp();
   execFileSync('icacls.exe', [dir, '/grant', '*S-1-1-0:(OI)(CI)R', '/q']); // Everyone
   fs.writeFileSync(path.join(dir, 'old.txt'), 'a');
-  const aces = (p: string) => execFileSync('powershell.exe', ['-NoProfile', '-Command', `(Get-Acl -LiteralPath '${p}').GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) | % { $_.IdentityReference.Value }`], { encoding: 'utf8' }).split(/\s+/).filter(Boolean);
+  const aces = (p: string) => {
+    const aclFile = path.join(os.tmpdir(), `cashwatch-acl-${process.pid}-${Math.random().toString(16).slice(2)}.txt`);
+    try {
+      execFileSync('icacls.exe', [p, '/save', aclFile], { stdio: 'ignore' });
+      const sddl = fs.readFileSync(aclFile, 'utf16le');
+      return [...sddl.matchAll(/S-1-[0-9-]+|\bSY\b|\bBA\b|\bWD\b/g)].map(([sid]) => sid === 'SY' ? 'S-1-5-18' : sid === 'BA' ? 'S-1-5-32-544' : sid === 'WD' ? 'S-1-1-0' : sid);
+    } finally {
+      fs.rmSync(aclFile, { force: true });
+    }
+  };
   assert.ok(aces(path.join(dir, 'old.txt')).includes('S-1-1-0'));
   assert.equal(await restrictDataDir(dir), null);
   fs.writeFileSync(path.join(dir, 'new.txt'), 'b');
