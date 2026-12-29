@@ -2,7 +2,7 @@ import { h, fill, money, dm, dmy, plural, api, btn, field, feedback, table, icon
 
 const PAGE = 100;
 const DEFAULTS = { source: 'all', period: '90', type: 'all', sort: 'new', from: '', to: '', charge: '', ref: '', pending: '' };
-let env = null; // { state(), addRecurring(item) }
+let env = null; // { state(), addRecurring(txn), removeRecurring(item) }
 let root = null, ui = null, filters = null;
 let shownCount = 0, seq = 0, timer;
 
@@ -116,6 +116,7 @@ function draw(r, rows) {
   const row = (t) => {
     const from = src.get(t.sourceId), bankRow = t.kind === 'bank';
     const foreign = t.originalCurrency && !['ILS', '₪', 'NIS'].includes(t.originalCurrency) && Number.isFinite(t.originalAmount);
+    const item = t.recurringId && env.state().recurring.find((r) => r.id === t.recurringId);
     const memo = t.memo && t.memo !== t.description ? t.memo : '';
     return { cells: [
       h('div', { class: 'cluster' }, h('b', {}, h('bdi', {}, t.description || 'בלי תיאור')), t.status === 'pending' ? h('span', { class: 'tag warn' }, 'ממתינה') : null,
@@ -125,9 +126,11 @@ function draw(r, rows) {
       h('span', { class: 'src-name' }, providerIcon(from?.provider, from?.label), h('span', {}, from?.label ?? t.sourceId, !bankRow && !from?.label.includes(t.accountRef) ? h('span', { class: 'muted ltr' }, ` ••${t.accountRef}`) : null)),
       h('div', { class: 'stack tight' }, money(t.amount, true), foreign ? h('span', { class: 'muted small' }, h('bdi', {}, `${Math.abs(t.originalAmount).toLocaleString('en-US')} ${t.originalCurrency}`)) : null),
       // עסקה בכרטיס, וגם שורת החיוב החודשי בבנק, כבר נספרות בתחזית. כהוראה קבועה הן היו נספרות פעמיים
-      bankRow && t.status !== 'pending' && !t.cardCharge ? h('button', { type: 'button', class: 'btn small ghost', 'aria-label': `הוספת ${t.description} להוראות הקבועות`, title: 'התחזית תצפה לתנועה הזו בכל חודש', onclick: () => env.addRecurring(t) }, icon('repeat'), 'קבועה') : null] };
+      item ? h('div', { class: 'cluster' }, h('span', { class: 'tag', title: item.name }, 'קבועה'),
+        btn('ביטול', 'small ghost', () => env.removeRecurring(item), { 'aria-label': `ביטול ההוראה הקבועה ${item.name}`, title: 'התחזית תפסיק לצפות לתנועה הזו. התנועות עצמן נשארות', fb: ui.say }))
+      : bankRow && t.status !== 'pending' && !t.cardCharge ? h('button', { type: 'button', class: 'btn small ghost', 'aria-label': `הוספת ${t.description} להוראות הקבועות`, title: 'התחזית תצפה לתנועה הזו בכל חודש', onclick: () => env.addRecurring(t) }, icon('repeat'), 'הוספה כקבועה') : null] };
   };
-  fill(ui.list, table(h('table', { class: 'txns' }), ['תיאור', 'תאריך', 'חשבון', 'סכום', 'הוספה כקבועה'], rows.map(row)));
+  fill(ui.list, table(h('table', { class: 'txns' }), ['תיאור', 'תאריך', 'חשבון', 'סכום', 'הוראה קבועה'], rows.map(row)));
   const left = r.count - rows.length;
   fill(ui.more, left > 0 ? btn(`הצגת עוד ${Math.min(left, PAGE).toLocaleString('en-US')} (נשארו ${left.toLocaleString('en-US')})`, '', () => (rows.length >= 1000 ? next(rows) : load(rows.length + PAGE)), { fb: ui.say }) : null);
 }

@@ -67,11 +67,11 @@ async function load(force = false) {
   return next;
 }
 
-/** מסך התנועות נטען מחדש רק כשנאספו נתונים, לא בכל רענון */
-const dataKey = () => JSON.stringify(state.sources.map((s) => [s.id, s.label, s.lastSuccessAt]));
+/** מסך התנועות נטען מחדש רק כשנאספו נתונים או השתנו ההוראות הקבועות, לא בכל רענון */
+const dataKey = () => JSON.stringify([state.sources.map((s) => [s.id, s.label, s.lastSuccessAt]), state.recurring]);
 let txnsKey = '';
 function showTxns() {
-  renderTxns($('txnsView'), { state: () => state, addRecurring });
+  renderTxns($('txnsView'), { state: () => state, addRecurring, removeRecurring });
   txnsKey = state ? dataKey() : '';
 }
 /** תנועה אחת מהבנק הופכת להצעה להוראה קבועה. המשתמש מאשר בטופס */
@@ -644,13 +644,13 @@ $('dupBtn').onclick = () => {
   if (it) openForm({ ...it, name: `${it.name.slice(0, 73)} (עותק)` }, { fresh: true });
 };
 // מחיקה שאפשר לבטל לא צריכה שאלת אישור
-$('delBtn').onclick = (e) => act(e.currentTarget, async () => {
-  const it = state.recurring.find((r) => String(r.id) === form.dataset.id);
-  await send('DELETE', `/api/recurring/${form.dataset.id}`);
+async function removeRecurring(it) {
+  await send('DELETE', `/api/recurring/${it.id}`);
   dlg.close();
-  toast(`"${it?.name ?? 'ההוראה'}" נמחקה.`, 'ok', it ? async () => { await send('POST', '/api/recurring', it); await load(true); } : undefined);
+  toast(`"${it.name}" הוסרה מההוראות הקבועות.`, 'ok', async () => { await send('POST', '/api/recurring', it); await load(true); });
   await load(true);
-});
+}
+$('delBtn').onclick = (e) => act(e.currentTarget, () => removeRecurring(state.recurring.find((r) => String(r.id) === form.dataset.id) ?? { id: form.dataset.id, name: 'ההוראה' }));
 
 // ---------- פעולות ----------
 const startRun = (body) => async () => { await send('POST', '/api/run', body); await tick(); };

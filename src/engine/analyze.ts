@@ -89,6 +89,24 @@ function signOk(kind: 'expense' | 'income', amount: number): boolean {
   return kind === 'expense' ? amount < 0 : amount > 0;
 }
 
+/** תנועה מתאימה להוראה לפי חשבון, כיוון, סכום וטקסט, בלי תאריך */
+function fitsItem(item: RecurringItem, matcher: ReturnType<typeof makeMatcher>, t: Txn): boolean {
+  return t.accountRef === item.accountId && signOk(item.kind, t.amount)
+    && Math.abs(Math.abs(t.amount) - item.amount) <= (item.amount * item.tolerancePct) / 100 + 0.5
+    && (!matcher || matcher(`${t.description} ${t.memo}`));
+}
+
+/** מחזיר לכל תנועת בנק את ההוראה הקבועה הפעילה שהיא שייכת אליה, גם בחודשים קודמים */
+export function recurringFinder(items: RecurringItem[]): (t: Txn) => number | null {
+  const active = items.filter((i) => i.active).map((item) => ({ item, matcher: makeMatcher(item.match) }));
+  return (t) => {
+    const diff = (i: RecurringItem) => Math.abs(Math.abs(t.amount) - i.amount);
+    const fits = active.filter(({ item, matcher }) => fitsItem(item, matcher, t)
+      && occurrenceDates(item, addDays(t.date, -Math.max(10, item.graceDays)), addDays(t.date, 3)).length > 0);
+    return fits.sort((a, b) => diff(a.item) - diff(b.item))[0]?.item.id ?? null;
+  };
+}
+
 export function reconcileRecurring(
   items: RecurringItem[],
   bankTxns: Txn[],
@@ -118,14 +136,11 @@ export function reconcileRecurring(
     const matcher = makeMatcher(item.match);
     const lo = addDays(date, -3);
     const hi = today;
-    const tol = (item.amount * item.tolerancePct) / 100;
     let best: Txn | undefined;
     let bestScore = Infinity;
     for (const t of byAccount.get(item.accountId) ?? []) {
       if (used.has(t.id) || t.date < lo || t.date > hi) continue;
-      if (!signOk(item.kind, t.amount)) continue;
-      if (Math.abs(Math.abs(t.amount) - item.amount) > tol + 0.5) continue;
-      if (matcher && !matcher(`${t.description} ${t.memo}`)) continue;
+      if (!fitsItem(item, matcher, t)) continue;
       const score = Math.abs(daysBetween(date, t.date)) * 1000 + Math.abs(Math.abs(t.amount) - item.amount);
       if (score < bestScore) {
         best = t;

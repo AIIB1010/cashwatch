@@ -4,7 +4,7 @@ import { csvCell } from './apiV1.ts';
 import type { AppContext } from './app.ts';
 import { effectiveChargeMatch, type Config } from './config.ts';
 import type { Store } from './db.ts';
-import { makeMatcher } from './engine/analyze.ts';
+import { makeMatcher, recurringFinder } from './engine/analyze.ts';
 import { todayIn } from './engine/dates.ts';
 import type { Txn } from './types.ts';
 import { validationMessage } from './validation.ts';
@@ -98,9 +98,13 @@ export function registerTransactions(app: express.Express, ctx: AppContext): voi
     const { f, banks, txns } = load(raw);
     const issuers = ctx.config.cards.map((c) => makeMatcher(effectiveChargeMatch(c, ctx.config.cards)));
     const isCharge = (t: Txn) => banks.has(t.sourceId) && t.amount < 0 && issuers.some((m) => m?.(`${t.description} ${t.memo}`));
+    const recurringOf = recurringFinder(ctx.store.listRecurring());
     return {
       count: txns.length, totals: totals(txns, banks), partial: ctx.store.unreadable().size > 0,
-      transactions: txns.slice(f.offset, f.offset + f.limit).map((t) => ({ ...t, kind: banks.has(t.sourceId) ? 'bank' : 'card', cardCharge: isCharge(t) })),
+      transactions: txns.slice(f.offset, f.offset + f.limit).map((t) => {
+        const bank = banks.has(t.sourceId), cardCharge = isCharge(t);
+        return { ...t, kind: bank ? 'bank' : 'card', cardCharge, recurringId: bank && !cardCharge ? recurringOf(t) : null };
+      }),
     };
   }));
   app.get('/api/transactions/csv', handle((raw) => {

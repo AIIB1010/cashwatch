@@ -69,6 +69,20 @@ test('תנועות: סינון, חיפוש, סכומים נפרדים לבנק �
   });
 });
 
+test('תנועות: רק תנועה ששייכת להוראה קבועה מסומנת, והסימון יורד כשההוראה נמחקת', async () => {
+  await withServer(async (call, ctx) => {
+    const month = (n: number) => addDays(today, -30 * n);
+    const row = (date: string, amount: number, description: string) => ({ accountRef: 'leumi', date, processedDate: date, amount, description, memo: '', status: 'completed' as const });
+    ctx.store.replaceTxns('leumi', 'bank', '2020-01-01', [row(month(0), -700, 'הלוואה'), row(month(3), -710, 'הלוואה'), row(month(0), -900, 'הלוואה'), row(month(0), -700, 'מכולת'), row(month(0), 700, 'הלוואה'), row(addDays(today, -15), -700, 'הלוואה')]);
+    const marked = async () => (await call('GET', '/api/transactions?source=leumi')).json.transactions.filter((t: any) => t.recurringId).map((t: any) => [t.recurringId, t.amount]);
+    assert.deepEqual(await marked(), []);
+    const { id } = (await call('POST', '/api/recurring', item({ dayOfMonth: Number(today.slice(8)), match: 'הלוואה' }))).json;
+    assert.deepEqual(await marked(), [[id, -700], [id, -710]], 'לא סכום אחר, תיאור אחר, כיוון הפוך או יום רחוק');
+    await call('DELETE', `/api/recurring/${id}`);
+    assert.deepEqual(await marked(), []);
+  });
+});
+
 test('ייצוא ל-Excel: עברית עם BOM, וטקסט מהבנק לא הופך לנוסחה', async () => {
   await withServer(async (call, ctx) => {
     ctx.store.replaceTxns('poalim', 'bank', '2020-01-01', [{ accountRef: 'poalim', date: today, processedDate: today, amount: -12.5, description: '=HYPERLINK("http://x","y")', memo: '+1', status: 'completed' }]);
