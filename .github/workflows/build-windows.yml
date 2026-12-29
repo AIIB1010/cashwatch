@@ -62,10 +62,14 @@ jobs:
       - name: checksum
         shell: pwsh
         run: |
-          Get-ChildItem build\CashWatch-Setup-*.exe | ForEach-Object {
-            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
-            "$h  $($_.Name)" | Set-Content -Path "$($_.FullName).sha256" -Encoding ascii
-          }
+          $installer = Get-ChildItem build\CashWatch-Setup-*.exe | Where-Object { $_.Name -notlike '*-latest.exe' } | Select-Object -First 1
+          if (-not $installer) { throw 'installer exe not found' }
+          $h = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLower()
+          "$h  $($installer.Name)" | Set-Content -Path "$($installer.FullName).sha256" -Encoding ascii
+          $latest = Join-Path $installer.DirectoryName 'CashWatch-Setup-latest.exe'
+          Copy-Item -LiteralPath $installer.FullName -Destination $latest -Force
+          $latestHash = (Get-FileHash $latest -Algorithm SHA256).Hash.ToLower()
+          "$latestHash  CashWatch-Setup-latest.exe" | Set-Content -Path "$latest.sha256" -Encoding ascii
       # הוכחה שהמתקין נבנה כאן: gh attestation verify CashWatch-Setup-<גרסה>.exe --repo <owner>/<repo>
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
