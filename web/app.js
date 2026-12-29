@@ -477,6 +477,7 @@ function renderDetectInfo() {
 const recFilter = h('input', { type: 'search', 'data-keep': true, 'aria-label': 'חיפוש בהוראות הקבועות', placeholder: 'חיפוש לפי שם או חשבון', oninput: () => renderRecurring() });
 const recSum = h('p', { class: 'small grow', role: 'status' });
 $('recTools').append(recSum, h('div', { class: 'search' }, recFilter));
+const HE_MONTH_LABEL = { tishrei: 'תשרי', heshvan: 'חשוון', kislev: 'כסלו', tevet: 'טבת', shevat: 'שבט', adar1: 'אדר א׳', adar: 'אדר/ב׳', nisan: 'ניסן', iyar: 'אייר', sivan: 'סיוון', tammuz: 'תמוז', av: 'אב', elul: 'אלול' };
 function renderRecurring() {
   renderReviewBanner();
   renderDetectInfo();
@@ -503,17 +504,17 @@ function renderRecurring() {
     return h('span', { class: 'cluster' }, h('span', { class: `tag ${cls}` }, label), h('span', { class: 'muted small' }, dm(o.date)),
       ['due', 'missing'].includes(o.state) ? btn('סימון כטופל', 'small ghost', () => settle(o.itemId, o.date), { title: 'מפסיק לחכות לתנועה הזו החודש. החודש הבא יחושב כרגיל' }) : null);
   };
-  table(el, ['שם', 'סכום', 'סוג', 'חשבון', 'יום בחודש', 'מחזור אחרון', 'הבא'], items.map((it) => {
+  table(el, ['שם', 'סכום', 'סוג', 'חשבון', 'תאריך / יום', 'מחזור אחרון', 'הבא'], items.map((it) => {
     const { past, next } = info(it);
     const once = it.startDate && it.startDate === it.endDate;
     const income = it.kind === 'income';
     return { class: `clickable${it.active ? '' : ' inactive'}`, onclick: (e) => { if (!e.target.closest('button')) openForm(it); }, cells: [
       h('div', { class: 'cluster' }, h('button', { type: 'button', class: 'link', title: 'עריכה', onclick: () => openForm(it) }, it.name),
-        once ? h('span', { class: 'tag' }, 'חד-פעמי') : it.intervalMonths > 1 ? h('span', { class: 'muted small' }, it.intervalMonths === 2 ? 'כל חודשיים' : `כל ${it.intervalMonths} חודשים`) : null,
+        once ? h('span', { class: 'tag' }, 'חד-פעמי') : it.intervalMonths > 1 ? h('span', { class: 'muted small' }, it.calendar === 'hebrew' ? (it.intervalMonths === 12 ? 'פעם בשנה עברית' : `כל ${it.intervalMonths} חודשים עבריים`) : it.intervalMonths === 2 ? 'כל חודשיים' : `כל ${it.intervalMonths} חודשים`) : null,
         !it.active ? h('span', { class: 'tag' }, 'לא פעיל') : it.auto && !it.reviewed ? [h('span', { class: 'tag warn' }, 'חדש'), btn('אישור', 'small ghost', async () => { await send('PUT', `/api/recurring/${it.id}`, it); await load(true); })] : null,
         it.endDate && !once ? h('span', { class: 'muted small' }, `${it.endDate < today ? 'הסתיימה' : 'עד'} ${dmy(it.endDate)}`) : null),
       money(income ? it.amount : -it.amount, true), income ? 'הכנסה' : 'הוצאה', bankLabel.get(it.accountId) || it.accountId,
-      once ? dmy(it.startDate) : it.dayOfMonth, stateTag(past, it.kind), next ? dm(next.date) : null] };
+      once ? dmy(it.startDate) : it.calendar === 'hebrew' ? `${it.dayOfMonth} ${HE_MONTH_LABEL[it.hebrewMonth] ?? ''}` : it.dayOfMonth, stateTag(past, it.kind), next ? dm(next.date) : null] };
   }));
 }
 
@@ -552,17 +553,24 @@ function renderRuns() {
 const dlg = $('dlg'), form = $('form');
 function syncOneTime() {
   const once = form.elements.oneTime.checked;
+  const hebrew = form.elements.calendar.value === 'hebrew';
   const months = !once && Number(form.elements.intervalMonths.value) > 1;
-  $('oneTimeBox').hidden = !once; $('anchorBox').hidden = !months;
-  for (const id of ['dayBox', 'freqBox', 'startBox', 'endBox']) $(id).hidden = once;
-  form.elements.anchorMonth.disabled = !months; form.elements.anchorMonth.required = months;
-  if (months && !form.elements.anchorMonth.value) form.elements.anchorMonth.value = state.today.slice(0, 7);
+  $('oneTimeBox').hidden = !once || hebrew; $('hebrewBox').hidden = !hebrew; $('anchorBox').hidden = !months || hebrew;
+  $('dayBox').hidden = once || hebrew; $('freqBox').hidden = once; $('startBox').hidden = once; $('endBox').hidden = once;
+  form.elements.oneTimeDate.disabled = !once || hebrew; form.elements.oneTimeDate.required = once && !hebrew;
+  for (const n of ['hebrewDay', 'hebrewMonth', 'hebrewYear']) { form.elements[n].disabled = !hebrew; form.elements[n].required = hebrew; }
+  form.elements.anchorMonth.disabled = !months || hebrew; form.elements.anchorMonth.required = months && !hebrew;
+  if (months && !hebrew && !form.elements.anchorMonth.value) form.elements.anchorMonth.value = state.today.slice(0, 7);
   // שדה מוסתר ולא תקין חוסם שליחה בלי הסבר, ולכן הוא כבוי ולא רק מוסתר
-  form.elements.dayOfMonth.disabled = once;
-  form.elements.oneTimeDate.disabled = !once; form.elements.oneTimeDate.required = once;
+  form.elements.dayOfMonth.disabled = once || hebrew;
+  for (const [v, label] of [['1', 'כל חודש'], ['2', 'כל חודשיים'], ['3', 'כל 3 חודשים'], ['6', 'כל חצי שנה'], ['12', 'פעם בשנה']]) {
+    const option = [...form.elements.intervalMonths.options].find((o) => o.value === v);
+    if (option) option.textContent = hebrew ? `${label} עבריים` : label;
+  }
 }
 form.elements.oneTime.addEventListener('change', syncOneTime);
 form.elements.intervalMonths.addEventListener('change', syncOneTime);
+form.elements.calendar.addEventListener('change', syncOneTime);
 // שדה לא תקין בתוך אזור סגור: פותחים אותו כדי שהדפדפן יוכל להצביע עליו
 form.addEventListener('invalid', (e) => { const d = e.target.closest('details'); if (d) d.open = true; }, true);
 
@@ -609,6 +617,14 @@ function openForm(it, { dismissKey, fresh = !!dismissKey } = {}) {
     form.elements.startDate.value = once ? '' : it.startDate ?? '';
     form.elements.endDate.value = once ? '' : it.endDate ?? '';
     form.elements.anchorMonth.value = it.anchorMonth ?? '';
+    form.elements.calendar.value = it.calendar ?? 'gregorian';
+    form.elements.hebrewDay.value = String(it.dayOfMonth ?? '');
+    form.elements.hebrewMonth.value = it.hebrewMonth ?? 'tishrei';
+    form.elements.hebrewYear.value = String(it.hebrewYear ?? '');
+  }
+  if (!it?.hebrewYear) {
+    const now = new Date(`${state.today}T12:00:00Z`);
+    form.elements.hebrewYear.value = new Intl.DateTimeFormat('en-u-ca-hebrew-nu-latn', { timeZone: 'UTC', year: 'numeric' }).formatToParts(now).find((p) => p.type === 'year')?.value ?? '';
   }
   syncOneTime();
   dlg.showModal();
@@ -617,11 +633,12 @@ form.addEventListener('submit', (ev) => {
   ev.preventDefault();
   const f = form.elements;
   const body = {
-    name: f.name.value, kind: f.kind.value, accountId: f.accountId.value, amount: Number(f.amount.value), dayOfMonth: Number(f.dayOfMonth.value),
+    name: f.name.value, kind: f.kind.value, accountId: f.accountId.value, amount: Number(f.amount.value), dayOfMonth: f.calendar.value === 'hebrew' ? Number(f.hebrewDay.value) : Number(f.dayOfMonth.value),
+    calendar: f.calendar.value, hebrewMonth: f.calendar.value === 'hebrew' ? f.hebrewMonth.value : null, hebrewYear: f.calendar.value === 'hebrew' ? Number(f.hebrewYear.value) : null, oneTime: f.oneTime.checked,
     intervalMonths: Number(f.intervalMonths.value), anchorMonth: Number(f.intervalMonths.value) > 1 ? f.anchorMonth.value : null, match: f.match.value.trim() || null,
     tolerancePct: Number(f.tolerancePct.value), graceDays: Number(f.graceDays.value), active: f.active.checked, startDate: f.startDate.value || null, endDate: f.endDate.value || null, note: f.note.value,
   };
-  if (f.oneTime.checked) {
+  if (f.oneTime.checked && f.calendar.value === 'gregorian') {
     // חד-פעמי = אירוע אחד בדיוק: תאריך התחלה = תאריך סיום = התאריך שנבחר
     const d = f.oneTimeDate.value;
     Object.assign(body, { startDate: d, endDate: d, dayOfMonth: Number(d.slice(8, 10)), intervalMonths: 1, anchorMonth: null });

@@ -5,9 +5,9 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
-$port = 8080
+$script:port = 8080
 # כתובת מפורשת ולא localhost: שם יכול להגיע ל-::1, ומשתמש אחר במחשב יכול להאזין שם
-$url  = "http://127.0.0.1:$port"
+$script:url  = "http://127.0.0.1:$($script:port)"
 $script:openSettingsAfterStart = $args -contains '--settings'
 $dataDir = if ($env:CASHWATCH_DATA) { [IO.Path]::Combine($root, $env:CASHWATCH_DATA) } else { Join-Path $root 'data' }
 
@@ -28,10 +28,23 @@ function New-Ticket {
 }
 
 function Test-Server {
-  try { $r = Invoke-RestMethod -Uri "$url/api/health" -Method Get -TimeoutSec 2; return $r.service -eq 'CashWatch' } catch { return $false }
+  $candidates = @()
+  $portFile = Join-Path $dataDir 'dashboard-port.json'
+  try {
+    $saved = Get-Content -Raw -LiteralPath $portFile | ConvertFrom-Json
+    if ($saved.service -eq 'CashWatch' -and [int]$saved.port -ge 1 -and [int]$saved.port -le 65535) { $candidates += [int]$saved.port }
+  } catch { }
+  $candidates += (@($script:port, 8080) | Select-Object -Unique)
+  foreach ($candidate in $candidates) {
+    try {
+      $r = Invoke-RestMethod -Uri "http://127.0.0.1:$candidate/api/health" -Method Get -TimeoutSec 2
+      if ($r.service -eq 'CashWatch') { $script:port = $candidate; $script:url = "http://127.0.0.1:$candidate"; return $true }
+    } catch { }
+  }
+  return $false
 }
 function Test-PortOpen {
-  try { $c = New-Object Net.Sockets.TcpClient; $c.Connect('127.0.0.1', $port); $c.Close(); return $true } catch { return $false }
+  try { $c = New-Object Net.Sockets.TcpClient; $c.Connect('127.0.0.1', $script:port); $c.Close(); return $true } catch { return $false }
 }
 # דפדפנים שיודעים לפתוח חלון תוכנה, כולל התקנות במיקום לא רגיל. אותו סדר כמו ב-src/scrape/browsers.ts
 function Get-AppBrowsers {
@@ -70,6 +83,7 @@ function Show-ExistingWindow([string]$appProfile) {
 }
 
 function Open-Dashboard([string]$hash = '') {
+  [void](Test-Server)
   # חלון תוכנה (בלי לשוניות וכתובת) עם פרופיל נפרד. אם דפדפן אחד לא נפתח, עוברים לבא
   $appProfile = Join-Path $dataDir 'app-window'
   if (-not $hash -and (Show-ExistingWindow $appProfile)) { return }
@@ -181,9 +195,6 @@ $timer.add_Tick({
     $timer.Stop()
     $tray.ShowBalloonTip(4000, 'CashWatch פועל ברקע', 'לחץ על האייקון במגש כדי לפתוח את הדשבורד.', 'Info')
     if ($script:openSettingsAfterStart) { Open-Dashboard '#settings' } else { Open-Dashboard }
-  } elseif (Test-PortOpen) {
-    $timer.Stop()
-    $tray.ShowBalloonTip(8000, 'CashWatch לא הצליח להיפתח', "פורט $port תפוס על ידי תוכנה אחרת. סגור אותה או שנה את הפורט בהגדרות CashWatch.", 'Error')
   } elseif ($script:tries -gt 120) {
     $timer.Stop()
     $tray.ShowBalloonTip(6000, 'CashWatch', 'השרת לא עלה. נסה להריץ start.bat כדי לראות את השגיאה.', 'Error')
@@ -196,15 +207,9 @@ $timer.Start()
 # כל 15 שניות ומפעילים מחדש רק אם תהליך השרת הקודם כבר הסתיים.
 $health = New-Object System.Windows.Forms.Timer
 $health.Interval = 15000
-$script:foreignPortWarning = $false
 $health.add_Tick({
   if (-not (Test-Server) -and (-not $script:server -or $script:server.HasExited)) {
-    if (Test-PortOpen) {
-      if (-not $script:foreignPortWarning) {
-        $script:foreignPortWarning = $true
-        $tray.ShowBalloonTip(8000, 'CashWatch לא זמין', "פורט $port תפוס על ידי תוכנה אחרת. CashWatch לא יפתח את החלון שלה כאילו זה CashWatch.", 'Error')
-      }
-    } else { Start-CashWatchServer | Out-Null }
+    Start-CashWatchServer | Out-Null
   }
 })
 $health.Start()

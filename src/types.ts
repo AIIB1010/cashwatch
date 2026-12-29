@@ -33,6 +33,11 @@ export interface RecurringItem {
   /** סכום חיובי תמיד; הכיוון נקבע לפי kind */
   amount: number;
   dayOfMonth: number;
+  /** לוח התאריך. בשימוש עברי dayOfMonth הוא היום העברי. */
+  calendar?: 'gregorian' | 'hebrew';
+  hebrewMonth?: string | null;
+  /** שנת עוגן עברית למחזור החודשי; בתנועה חד-פעמית זו שנת התאריך. */
+  hebrewYear?: number | null;
   /** 1 = כל חודש, 2 = דו-חודשי, 3 = רבעוני, 12 = שנתי */
   intervalMonths: number;
   /** YYYY-MM – חודש עוגן כשהמרווח גדול מ-1 */

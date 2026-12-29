@@ -128,8 +128,15 @@
       <div class="fld"><label for="rAccount">חשבון</label><select id="rAccount" name="accountId" required></select></div>
       <div class="fld"><label for="rAmount">סכום (₪)</label><input id="rAmount" name="amount" type="number" inputmode="decimal" step="0.01" min="0.01" max="10000000" required></div>
       <label class="check full"><input name="oneTime" type="checkbox"><span>חד-פעמי, למשל החזר מס או תשלום מיוחד</span></label>
+      <div class="fld"><label for="rCalendar">לוח תאריכים</label><select id="rCalendar" name="calendar"><option value="gregorian">לועזי</option><option value="hebrew">עברי</option></select></div>
       <div class="fld" id="oneTimeBox" hidden><label for="rDate">תאריך</label><input id="rDate" name="oneTimeDate" type="date"></div>
       <div class="fld" id="dayBox"><label for="rDay">יום בחודש</label><input id="rDay" name="dayOfMonth" type="number" inputmode="numeric" min="1" max="31" required></div>
+      <div class="fields full" id="hebrewBox" hidden>
+        <div class="fld"><label for="rHebrewDay">יום עברי</label><input id="rHebrewDay" name="hebrewDay" type="number" inputmode="numeric" min="1" max="30"></div>
+        <div class="fld"><label for="rHebrewMonth">חודש עברי</label><select id="rHebrewMonth" name="hebrewMonth"><option value="tishrei">תשרי</option><option value="heshvan">חשוון</option><option value="kislev">כסלו</option><option value="tevet">טבת</option><option value="shevat">שבט</option><option value="adar1">אדר א׳ (בשנה מעוברת)</option><option value="adar">אדר / אדר ב׳</option><option value="nisan">ניסן</option><option value="iyar">אייר</option><option value="sivan">סיוון</option><option value="tammuz">תמוז</option><option value="av">אב</option><option value="elul">אלול</option></select></div>
+        <div class="fld"><label for="rHebrewYear">שנה עברית</label><input id="rHebrewYear" name="hebrewYear" type="number" inputmode="numeric" min="5000" max="6000"></div>
+        <small class="full">בתנועה קבועה השנה משמשת כעוגן למחזור. יום 30 בחודש בן 29 יום יחושב כיום האחרון בחודש. התחזית וההתראות משתמשות בתאריך הלועזי המקביל.</small>
+      </div>
       <div class="fld" id="freqBox"><label for="rFreq">תדירות</label><select id="rFreq" name="intervalMonths"><option value="1">כל חודש</option><option value="2">כל חודשיים</option><option value="3">כל 3 חודשים</option><option value="6">כל חצי שנה</option><option value="12">פעם בשנה</option></select></div>
       <div class="fld" id="anchorBox" hidden><label for="rAnchor">באיזה חודש</label><input id="rAnchor" name="anchorMonth" type="month" min="2000-01" max="2100-12" pattern="\d{4}-\d{2}" placeholder="2026-01"><small>אחד החודשים שבהם זה יורד או נכנס</small></div>
     </div>

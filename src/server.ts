@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,6 +21,7 @@ import { validationMessage } from './validation.ts';
 import { autoBackup } from './backup.ts';
 import { withHint } from './scrape/types.ts';
 import { getLogo, removeLogo, saveCustomLogo } from './logos.ts';
+import { fromHebrewDate, HEBREW_MONTHS } from './engine/hebrewDates.ts';
 import { apiV1Router } from './apiV1.ts';
 import { cacheUpdate, canAutoInstall, checkForUpdate, checkScraperVersion, downloadInstaller, installedScraperVersion, launchUpdater, projectRootDir, readCachedUpdate, updateForVersion, type UpdateInfo } from './update.ts';
 import { cleanupIssuerItems, detectAndFile, explainDetection } from './patterns.ts';
@@ -53,6 +55,10 @@ const recurringSchema = z.object({
   accountId: z.string(),
   amount: z.number().positive().max(10_000_000),
   dayOfMonth: z.number().int().min(1).max(31),
+  calendar: z.enum(['gregorian', 'hebrew']).default('gregorian'),
+  hebrewMonth: z.enum(HEBREW_MONTHS.map((m) => m.id) as [string, ...string[]]).nullable().default(null),
+  hebrewYear: z.number().int().min(5000).max(6000).nullable().default(null),
+  oneTime: z.boolean().default(false),
   intervalMonths: z.number().int().min(1).max(12).default(1),
   anchorMonth: z.string().regex(/^\d{4}-\d{2}$/).nullable().default(null),
   match: z.string().max(120).nullable().default(null),
@@ -136,7 +142,20 @@ export function createApp(ctx: AppContext, hooks: { onScheduleChange?: () => voi
   const parseItem = (body: unknown) => {
     const item = recurringSchema.parse(body);
     if (!ctx.config.banks.some((b) => b.id === item.accountId)) throw new z.ZodError([{ code: 'custom', path: ['accountId'], message: 'חשבון לא קיים' }]);
-    if (item.intervalMonths > 1 && !item.anchorMonth) item.anchorMonth = todayIn(ctx.config.timezone).slice(0, 7);
+    if (item.calendar === 'hebrew') {
+      if (!item.hebrewMonth || !item.hebrewYear || item.dayOfMonth > 30) throw new z.ZodError([{ code: 'custom', path: ['hebrewMonth'], message: 'צריך לבחור יום, חודש ושנה עבריים תקינים' }]);
+      const hebrewDate = { year: item.hebrewYear, month: item.hebrewMonth as import('./engine/hebrewDates.ts').HebrewMonth, day: item.dayOfMonth };
+      if (item.oneTime) {
+        const date = fromHebrewDate(hebrewDate);
+        item.startDate = date;
+        item.endDate = date;
+      } else fromHebrewDate(hebrewDate, true); // מאמת שהחודש קיים בשנת העוגן; יום 30 יכול להיחתך לסוף חודש קצר
+      item.anchorMonth = null;
+    } else {
+      item.hebrewMonth = null;
+      item.hebrewYear = null;
+      if (item.intervalMonths > 1 && !item.anchorMonth) item.anchorMonth = todayIn(ctx.config.timezone).slice(0, 7);
+    }
     if (item.match) { try { new RegExp(item.match, 'i'); } catch { /* יטופל כטקסט רגיל */ } }
     return item;
   };
@@ -395,15 +414,22 @@ export function startTls(app: express.Express, tls: NonNullable<ListenPlan['tls'
  */
 export function startServer(ctx: AppContext): { close: () => void } {
   const app = createApp(ctx);
-  const { port } = ctx.config.dashboard;
+  let port = ctx.config.dashboard.port;
   ensureAccessKey(ctx.dataDir);
   const plan = listenPlan(ctx);
   const { host } = plan;
   const netProblem = (m: string) => { ctx.log(`⚠️ ${m}`); ctx.settings?.warnings.push(m); };
   if (plan.problem) netProblem(plan.problem);
   flushStoreNotices(ctx);
-  const server = app.listen(port, host, (err?: Error) => {
-    if (err) return; // מטופל ב-server.on('error')
+  const server = http.createServer(app);
+  const portFile = path.join(ctx.dataDir, 'dashboard-port.json');
+  let portTries = 0;
+  server.on('listening', () => {
+    const address = server.address();
+    if (address && typeof address === 'object') port = address.port;
+    ctx.config.dashboard.port = port;
+    try { ctx.settings?.updateConfig((c) => { c.dashboard.port = port; }); } catch (e) { ctx.log(`⚠️ לא הצלחתי לשמור את הפורט שנבחר: ${(e as Error).message}`); }
+    try { fs.writeFileSync(portFile, JSON.stringify({ service: 'CashWatch', pid: process.pid, port, version: APP_VERSION })); } catch { /* לא מונע מהדשבורד לעלות */ }
     const url = `http://${host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host.includes(':') ? `[${host}]` : host}:${port}`;
     ctx.log(`📊 דשבורד: ${url}`);
     if (!ctx.settings?.locked) startupCleanup(ctx);
@@ -414,15 +440,19 @@ export function startServer(ctx: AppContext): { close: () => void } {
     if (!process.env.CASHWATCH_NO_OPEN && !ctx.config.dashboard.headless && process.stdout.isTTY && ['win32', 'darwin'].includes(process.platform)) openDashboardWindow(openUrl(url, ctx.dataDir), ctx.dataDir);
     else if (process.stdout.isTTY) console.log('כדי להיכנס לדשבורד: npm run open'); // הקישור עצמו לא נכתב ליומן
   });
-  const tlsServer = plan.tls ? startTls(app, plan.tls, netProblem, ctx.log) : null;
-
   server.on('error', (e: NodeJS.ErrnoException) => {
-    if (e.code === 'EADDRINUSE') {
-      ctx.log(`❌ פורט ${port} תפוס: כנראה כבר רצה גרסה (ישנה?) של CashWatch ברקע. סגור אותה (אייקון במגש ← יציאה) או הפעל מחדש את CashWatch.bat, ואז נסה שוב.`);
-      process.exit(1);
+    if (e.code === 'EADDRINUSE' && portTries < 40 && port < 65535) {
+      portTries++;
+      port++;
+      ctx.log(`ℹ️ פורט ${ctx.config.dashboard.port} תפוס; פותח את CashWatch בפורט פנוי ${port}`);
+      setTimeout(() => server.listen(port, host), 150);
+      return;
     }
-    throw e;
+    ctx.log(`❌ שרת CashWatch לא הצליח להיפתח: ${e.message}`);
+    process.exit(1);
   });
+  server.listen(port, host);
+  const tlsServer = plan.tls ? startTls(app, plan.tls, netProblem, ctx.log) : null;
 
   const tick = async () => {
     try {
@@ -492,5 +522,5 @@ export function startServer(ctx: AppContext): { close: () => void } {
     }
   }, 15_000);
   ctx.log(ctx.config.schedule.mode === 'auto' ? '⏰ מצב אוטומטי: בדיקה אחת ביום, ברגע שהמחשב דלוק' : `⏰ בדיקה בשעות קבועות: ${ctx.config.schedule.times.join(', ')} (ואם המחשב היה כבוי – ברגע שיידלק)`);
-  return { close: () => { if (first) clearTimeout(first); if (every) clearInterval(every); clearInterval(autoLock); if (updFirst) clearTimeout(updFirst); if (updEvery) clearInterval(updEvery); server.close(); tlsServer?.close(); } };
+  return { close: () => { if (first) clearTimeout(first); if (every) clearInterval(every); clearInterval(autoLock); if (updFirst) clearTimeout(updFirst); if (updEvery) clearInterval(updEvery); server.close(() => { try { const saved = JSON.parse(fs.readFileSync(portFile, 'utf8')); if (saved.pid === process.pid) fs.rmSync(portFile, { force: true }); } catch { /* no marker */ } }); tlsServer?.close(); } };
 }

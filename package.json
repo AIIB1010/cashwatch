@@ -1,6 +1,6 @@
 {
   "name": "cashwatch",
-  "version": "1.5.30",
+  "version": "1.5.31",
   "private": true,
   "license": "MIT",
   "description": "מעקב תזרים יומי לחשבונות בנק וכרטיסי אשראי בישראל, עם התראות בוואטסאפ/מייל ודשבורד",

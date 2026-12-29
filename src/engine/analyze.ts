@@ -23,6 +23,7 @@ import {
   ymOf,
 } from './dates.ts';
 import { withHint } from '../scrape/types.ts';
+import { hebrewOccurrences } from './hebrewDates.ts';
 
 export interface AnalyzeInput {
   today: ISODate;
@@ -69,6 +70,7 @@ export function makeMatcher(pattern: string | null | undefined): ((s: string) =>
 
 /** כל תאריכי המופע של הוראה קבועה בטווח [from, to] */
 export function occurrenceDates(item: RecurringItem, from: ISODate, to: ISODate): ISODate[] {
+  if (item.calendar === 'hebrew' && item.hebrewMonth && item.hebrewYear) return hebrewOccurrences(item, from, to);
   const out: ISODate[] = [];
   const first = monthIndex(ymOf(from)) - 1;
   const last = monthIndex(ymOf(to)) + 1;

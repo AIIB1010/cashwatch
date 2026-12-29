@@ -19,7 +19,8 @@ CREATE INDEX IF NOT EXISTS ix_txn ON txns(source_id, date);
 CREATE TABLE IF NOT EXISTS recurring (
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, kind TEXT NOT NULL, account_id TEXT NOT NULL,
   amount REAL NOT NULL, day_of_month INTEGER NOT NULL, interval_months INTEGER NOT NULL DEFAULT 1,
-  anchor_month TEXT, match TEXT, tolerance_pct REAL NOT NULL DEFAULT 10, grace_days INTEGER NOT NULL DEFAULT 3,
+  anchor_month TEXT, calendar TEXT NOT NULL DEFAULT 'gregorian', hebrew_month TEXT, hebrew_year INTEGER,
+  match TEXT, tolerance_pct REAL NOT NULL DEFAULT 10, grace_days INTEGER NOT NULL DEFAULT 3,
   active INTEGER NOT NULL DEFAULT 1, start_date TEXT, end_date TEXT, note TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS alert_state (
   key TEXT PRIMARY KEY, kind TEXT, severity TEXT, title TEXT, body TEXT, fingerprint TEXT,
@@ -115,6 +116,9 @@ export class Store {
       if (!tcols.includes(c)) this.db.exec(`ALTER TABLE txns ADD COLUMN ${c} ${def}`);
     }
     for (const [c, def] of [['auto', 'INTEGER NOT NULL DEFAULT 0'], ['auto_key', 'TEXT'], ['reviewed', 'INTEGER NOT NULL DEFAULT 1']] as const) {
+      if (!cols.includes(c)) this.db.exec(`ALTER TABLE recurring ADD COLUMN ${c} ${def}`);
+    }
+    for (const [c, def] of [['calendar', "TEXT NOT NULL DEFAULT 'gregorian'"], ['hebrew_month', 'TEXT'], ['hebrew_year', 'INTEGER']] as const) {
       if (!cols.includes(c)) this.db.exec(`ALTER TABLE recurring ADD COLUMN ${c} ${def}`);
     }
     for (const t of Object.keys(SEALED)) {
@@ -493,6 +497,7 @@ export class Store {
       anchorMonth: (r.anchor_month as string) || null, match: (r.match as string) || null, tolerancePct: r.tolerance_pct as number,
       graceDays: r.grace_days as number, active: !!r.active, startDate: (r.start_date as string) || null,
       endDate: (r.end_date as string) || null, note: (r.note as string) ?? '',
+      calendar: (r.calendar as 'gregorian' | 'hebrew') || 'gregorian', hebrewMonth: (r.hebrew_month as string) || null, hebrewYear: (r.hebrew_year as number) || null,
       auto: !!r.auto, autoKey: (r.auto_key as string) || null, reviewed: r.reviewed === undefined ? true : !!r.reviewed,
     };
   }
@@ -502,15 +507,15 @@ export class Store {
       .sort((a, b) => cmp(b.kind, a.kind) || a.dayOfMonth - b.dayOfMonth || cmp(a.name, b.name));
   }
   saveRecurring(item: Omit<RecurringItem, 'id'> & { id?: number }): RecurringItem {
-    const vals = [item.kind, item.accountId, item.dayOfMonth, item.intervalMonths, item.anchorMonth, item.tolerancePct, item.graceDays, item.active ? 1 : 0, item.startDate, item.endDate, item.auto ? 1 : 0, item.reviewed === false ? 0 : 1];
+    const vals = [item.kind, item.accountId, item.dayOfMonth, item.intervalMonths, item.anchorMonth, item.calendar ?? 'gregorian', item.hebrewMonth ?? null, item.hebrewYear ?? null, item.tolerancePct, item.graceDays, item.active ? 1 : 0, item.startDate, item.endDate, item.auto ? 1 : 0, item.reviewed === false ? 0 : 1];
     const seal = (id: number) => this.sealRow('recurring', { id, name: item.name, amount: item.amount, match: item.match, note: item.note, auto_key: item.autoKey });
     if (item.id) {
-      const r = this.q('UPDATE recurring SET kind=?,account_id=?,day_of_month=?,interval_months=?,anchor_month=?,tolerance_pct=?,grace_days=?,active=?,start_date=?,end_date=?,auto=?,reviewed=?,sealed=? WHERE id=?').run(...vals, seal(item.id), item.id);
+      const r = this.q('UPDATE recurring SET kind=?,account_id=?,day_of_month=?,interval_months=?,anchor_month=?,calendar=?,hebrew_month=?,hebrew_year=?,tolerance_pct=?,grace_days=?,active=?,start_date=?,end_date=?,auto=?,reviewed=?,sealed=? WHERE id=?').run(...vals, seal(item.id), item.id);
       if (!r.changes) throw new Error('הפריט לא נמצא');
       return { ...item, id: item.id };
     }
     return this.tx(() => {
-      const id = Number(this.q("INSERT INTO recurring(name,amount,kind,account_id,day_of_month,interval_months,anchor_month,tolerance_pct,grace_days,active,start_date,end_date,auto,reviewed) VALUES('',0,?,?,?,?,?,?,?,?,?,?,?,?)").run(...vals).lastInsertRowid);
+      const id = Number(this.q("INSERT INTO recurring(name,amount,kind,account_id,day_of_month,interval_months,anchor_month,calendar,hebrew_month,hebrew_year,tolerance_pct,grace_days,active,start_date,end_date,auto,reviewed) VALUES('',0,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(...vals).lastInsertRowid);
       this.q('UPDATE recurring SET sealed=? WHERE id=?').run(seal(id), id);
       return { ...item, id };
     });
