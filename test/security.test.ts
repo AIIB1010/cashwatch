@@ -307,6 +307,9 @@ test('הרשאות תיקיית הנתונים: כשל ב-icacls מחזיר הס
 
 test('הרשאות תיקיית הנתונים ב-Windows אמיתי: רק המשתמש, SYSTEM ומנהלים, גם לקבצים קיימים וחדשים', { skip: process.platform !== 'win32' }, async () => {
   const dir = tmp();
+  const userSid = /S-1-[\d-]+/.exec(execFileSync('whoami.exe', ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' }))?.[0];
+  const isAdmin = execFileSync('whoami.exe', ['/groups', '/fo', 'csv', '/nh'], { encoding: 'utf8' }).includes('S-1-5-32-544');
+  assert.ok(userSid, 'Windows returned the current user SID');
   execFileSync('icacls.exe', [dir, '/grant', '*S-1-1-0:(OI)(CI)R', '/q']); // Everyone
   fs.writeFileSync(path.join(dir, 'old.txt'), 'a');
   const aces = (p: string) => {
@@ -324,7 +327,8 @@ test('הרשאות תיקיית הנתונים ב-Windows אמיתי: רק המ�
   fs.writeFileSync(path.join(dir, 'new.txt'), 'b');
   for (const f of ['old.txt', 'new.txt', '.']) {
     const ids = new Set(aces(path.join(dir, f)));
-    assert.equal(ids.size, 3, `${f}: ${[...ids]}`);
+    assert.ok([...ids].every((sid) => sid === userSid || sid === 'S-1-5-18' || sid === 'S-1-5-32-544'), `${f}: unexpected ACL entries ${[...ids]}`);
+    assert.ok(ids.has(userSid) || isAdmin, `${f}: current user has neither a direct ACL entry nor Administrators membership`);
     assert.ok(ids.has('S-1-5-18') && ids.has('S-1-5-32-544') && !ids.has('S-1-1-0'));
   }
   assert.equal(fs.readFileSync(path.join(dir, 'old.txt'), 'utf8'), 'a');
