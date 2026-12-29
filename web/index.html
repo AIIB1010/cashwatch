@@ -2,116 +2,179 @@
 <html lang="he" dir="rtl">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CashWatch – תזרים וחשבונות</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#121726" media="(prefers-color-scheme: dark)">
+<title>לוח בקרה · CashWatch</title>
+<script src="theme.js"></script>
+<link rel="preload" href="fonts/heebo-hebrew-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
+<link rel="modulepreload" href="ui.js">
+<link rel="modulepreload" href="settings.js">
+<link rel="modulepreload" href="txns.js">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f46e5'/%3E%3Cpath d='M6 22l6-7 5 4 9-11' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 </head>
 <body>
+<button type="button" class="skip" id="skip">דילוג לתוכן</button>
 <div class="app">
   <aside class="side">
-    <div class="brand"><span class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/></svg></span><span class="brand-name">CashWatch</span></div>
-    <nav class="nav">
-      <a href="#" id="navDash"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg><span>לוח בקרה</span></a>
-      <a href="#settings" id="navSettings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><span>הגדרות</span></a>
+    <div class="brand"><span class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/></svg></span><span dir="ltr">CashWatch</span></div>
+    <nav class="nav" aria-label="ניווט ראשי">
+      <a href="#" id="navDash"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg><span>לוח בקרה</span></a>
+      <a href="#txns" id="navTxns"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg><span>תנועות</span></a>
+      <a href="#settings" id="navSettings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><span>הגדרות</span></a>
     </nav>
     <div class="side-foot">
-      <span id="statusPill" class="pill">טוען…</span>
-      <div id="lastRun" class="muted small"></div>
-      <a id="updateLink" class="pill warn" href="#settings" hidden></a>
-      <div id="version" class="muted small" style="opacity:.7"></div>
+      <button type="button" id="statusPill" class="pill">טוען…</button>
+      <div id="version" class="muted small"></div>
     </div>
   </aside>
 
   <div class="content">
     <header class="topbar">
       <div>
-        <h1 id="pageTitle">לוח בקרה</h1>
-        <div id="pageSub" class="muted small"></div>
+        <h1 id="pageTitle" tabindex="-1">לוח בקרה</h1>
+        <p id="pageSub" class="muted small"></p>
       </div>
-      <div class="top-actions">
-        <button id="bellBtn" class="icon-btn" aria-label="התראות" title="התראות"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span id="bellBadge" class="badge" hidden></span></button>
-        <span id="runInfo" class="muted small" hidden></span>
-        <button id="cancelBtn2" class="btn" hidden>בטל</button>
-        <button id="runBtn" class="btn primary">רענן נתונים עכשיו</button>
-        <button id="runFailedBtn" class="btn" title="ינסה רק חשבונות וכרטיסים שהניסיון האחרון שלהם נכשל">רענן מקורות שנכשלו בלבד</button>
+      <div class="cluster top-actions">
+        <a id="updateLink" class="pill warn" href="#settings/updates" hidden></a>
+        <button type="button" id="bellBtn" class="icon-btn" aria-label="התראות" title="התראות"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span id="bellBadge" class="badge" hidden></span></button>
+        <button type="button" id="runFailedBtn" class="btn" title="מנסה שוב רק חשבונות וכרטיסים שהניסיון האחרון שלהם נכשל" hidden>ניסיון חוזר למה שנכשל</button>
+        <button type="button" id="runBtn" class="btn primary" hidden>רענן נתונים עכשיו</button>
       </div>
     </header>
 
-    <main id="dashView">
-      <section id="onboard" class="card onboard" hidden>
-        <h2>ברוך הבא ל-CashWatch 👋</h2>
-        <p>כדי להתחיל, הוסף חשבון בנק אחד לפחות (ואחר כך את כרטיסי האשראי) בדף ההגדרות.</p>
-        <a class="btn primary" href="#settings">להגדרות</a>
-      </section>
-      <section id="hero" class="tiles"></section>
-
-      <section>
-        <h2>חשבונות בנק</h2>
-        <p class="muted small sec-sub" id="horizonNote"></p>
-        <div id="accounts" class="grid"></div>
-      </section>
-
-      <section>
-        <h2>חיובי כרטיסי אשראי</h2>
-        <div class="card"><div class="table-wrap"><table id="cardsTable"></table></div></div>
-      </section>
-
-      <section>
-        <div class="row-between">
-          <h2>הכנסות והוצאות קבועות</h2>
-          <div class="row-actions">
-            <button id="detectBtn" class="btn" title="סורק את ההיסטוריה ומזהה הכנסות והוצאות שחוזרות">סרוק היסטוריה</button>
-            <button id="addBtn" class="btn">+ הוספה</button>
-          </div>
+    <main id="main" class="stack wide">
+      <div id="offline" class="note bad" role="alert" hidden></div>
+      <div id="runBar" class="note" hidden>
+        <div class="between">
+          <span class="acc-id grow"><span class="spin" aria-hidden="true"></span><span id="runInfo" role="status"></span></span>
+          <button type="button" id="cancelRunBtn" class="btn small">עצירה</button>
         </div>
-        <div id="reviewBanner" class="banner" hidden></div>
-        <div id="detectInfo" class="banner" hidden style="display:block"></div>
-        <div class="card"><div class="table-wrap"><table id="recTable"></table></div></div>
-        <p class="muted small">המערכת מזהה לבד הוצאות והכנסות שחוזרות בחשבון (לפי החודשים האחרונים). אפשר גם להוסיף ידנית. הוסף רק תנועות שנוגעות ישירות בחשבון הבנק; הוצאות שעוברות בכרטיס אשראי כבר נכללות בחיוב הכרטיס.</p>
-      </section>
+      </div>
 
-      <section>
-        <h2>מצב איסוף הנתונים</h2>
-        <div class="card"><div class="table-wrap"><table id="srcTable"></table></div></div>
-      </section>
+      <div id="dashView" class="view">
+        <div id="boot" class="stack wide" aria-busy="true">
+          <span class="sr">טוען נתונים…</span>
+          <div class="tiles"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>
+          <div class="grid"><div class="skeleton tall"></div><div class="skeleton tall"></div></div>
+        </div>
+
+        <section id="onboard" class="card" hidden>
+          <h2>מתחילים בשלושה צעדים</h2>
+          <ol>
+            <li>מוסיפים חשבון בנק ומתחברים אליו פעם אחת.</li>
+            <li>מוסיפים את חברות האשראי שיורדות מהחשבון.</li>
+            <li>בוחרים איך לקבל התראות. התראה על המסך כבר פעילה.</li>
+          </ol>
+          <p class="muted small">פרטי ההתחברות נשמרים מוצפנים במחשב הזה בלבד.</p>
+          <div class="actions"><a class="btn primary" href="#settings/banks">הוספת חשבון בנק</a></div>
+        </section>
+
+        <div id="dashBody" class="view" hidden>
+          <section aria-label="סיכום"><div id="hero" class="tiles"></div></section>
+
+          <section>
+            <div class="stack tight">
+              <h2>חשבונות בנק</h2>
+              <p class="muted small" id="horizonNote"></p>
+            </div>
+            <div id="accounts" class="grid"></div>
+          </section>
+
+          <section id="cards">
+            <h2>חיובי כרטיסי אשראי</h2>
+            <div class="card"><div class="table-wrap"><table id="cardsTable"></table></div></div>
+          </section>
+
+          <section>
+            <div class="between">
+              <div class="stack tight grow">
+                <h2>הכנסות והוצאות קבועות</h2>
+                <p class="muted small">מזוהות לבד לפי החודשים האחרונים, ואפשר גם להוסיף ידנית. מה שעובר בכרטיס אשראי כבר נכלל בחיוב הכרטיס.</p>
+              </div>
+              <div class="cluster">
+                <button type="button" id="detectBtn" class="btn" title="מחפש בהיסטוריה הכנסות והוצאות שחוזרות">סרוק היסטוריה</button>
+                <button type="button" id="addBtn" class="btn">הוספה</button>
+              </div>
+            </div>
+            <p id="detectMsg" class="msg" role="status" hidden></p>
+            <div id="reviewBanner" class="note warn" hidden></div>
+            <div id="detectInfo" class="note" hidden></div>
+            <div id="recTools" class="between"></div>
+            <div class="card"><div class="table-wrap"><table id="recTable"></table></div></div>
+          </section>
+
+          <section>
+            <h2>מצב איסוף הנתונים</h2>
+            <div class="card"><div class="table-wrap"><table id="srcTable"></table></div></div>
+            <div id="runsBox"></div>
+          </section>
+        </div>
+      </div>
+      <div id="txnsView" class="view" hidden></div>
+      <div id="settingsView" class="view" hidden></div>
     </main>
-    <main id="settingsView" hidden></main>
   </div>
 </div>
 
-<dialog id="dlg">
-  <form id="form" method="dialog">
-    <h3 id="dlgTitle">הוראה קבועה</h3>
+<dialog id="dlg" aria-labelledby="dlgTitle">
+  <form id="form" method="dialog" class="stack">
+    <h2 id="dlgTitle">הוראה קבועה</h2>
     <div class="fields">
-      <label>שם<input name="name" required maxlength="80"></label>
-      <label>סוג<select name="kind"><option value="expense">הוצאה</option><option value="income">הכנסה</option></select></label>
-      <label>חשבון<select name="accountId"></select></label>
-      <label>סכום (₪)<input name="amount" type="number" step="0.01" min="0.01" required></label>
-      <label class="check wide"><input name="oneTime" type="checkbox"> חד-פעמי (קורה פעם אחת בלבד, למשל החזר מס או תשלום מיוחד)</label>
-      <label id="oneTimeBox" hidden>תאריך<input name="oneTimeDate" type="date"></label>
-      <label id="dayBox">יום בחודש<input name="dayOfMonth" type="number" min="1" max="31" required></label>
-      <label id="freqBox">תדירות<select name="intervalMonths"><option value="1">כל חודש</option><option value="2">כל חודשיים</option><option value="3">כל 3 חודשים</option><option value="6">כל חצי שנה</option><option value="12">פעם בשנה</option></select></label>
-      <label class="wide">טקסט לזיהוי בשורת הבנק (אופציונלי)<input name="match" placeholder="למשל: הראל, משכנתא, שם המעסיק"></label>
-      <label>סטיית סכום<select name="tolerancePct"><option value="5">קבוע (±5%)</option><option value="10" selected>כמעט קבוע (±10%)</option><option value="40">משתנה (±40%)</option><option value="80">משתנה מאוד (±80%)</option><option value="1000">בלי בדיקת סכום</option></select></label>
-      <label>ימי חסד לפני התראה<input name="graceDays" type="number" min="0" max="20" value="3"></label>
-      <label class="wide">הערה<input name="note" maxlength="300"></label>
-      <label class="check"><input name="active" type="checkbox" checked> פעיל</label>
+      <div class="fld"><label for="rName">שם</label><input id="rName" placeholder=" " name="name" required maxlength="80" dir="auto" autocomplete="off"></div>
+      <div class="fld"><label for="rKind">סוג</label><select id="rKind" name="kind"><option value="expense">הוצאה</option><option value="income">הכנסה</option></select></div>
+      <div class="fld"><label for="rAccount">חשבון</label><select id="rAccount" name="accountId" required></select></div>
+      <div class="fld"><label for="rAmount">סכום (₪)</label><input id="rAmount" name="amount" type="number" inputmode="decimal" step="0.01" min="0.01" max="10000000" required></div>
+      <label class="check full"><input name="oneTime" type="checkbox"><span>חד-פעמי, למשל החזר מס או תשלום מיוחד</span></label>
+      <div class="fld" id="oneTimeBox" hidden><label for="rDate">תאריך</label><input id="rDate" name="oneTimeDate" type="date"></div>
+      <div class="fld" id="dayBox"><label for="rDay">יום בחודש</label><input id="rDay" name="dayOfMonth" type="number" inputmode="numeric" min="1" max="31" required></div>
+      <div class="fld" id="freqBox"><label for="rFreq">תדירות</label><select id="rFreq" name="intervalMonths"><option value="1">כל חודש</option><option value="2">כל חודשיים</option><option value="3">כל 3 חודשים</option><option value="6">כל חצי שנה</option><option value="12">פעם בשנה</option></select></div>
+      <div class="fld" id="anchorBox" hidden><label for="rAnchor">באיזה חודש</label><input id="rAnchor" name="anchorMonth" type="month" min="2000-01" max="2100-12" pattern="\d{4}-\d{2}" placeholder="2026-01"><small>אחד החודשים שבהם זה יורד או נכנס</small></div>
     </div>
-    <p id="formErr" class="err" hidden></p>
-    <div class="dlg-actions">
+    <div id="skipBox" class="note small" hidden></div>
+    <details id="recMore">
+      <summary>אפשרויות נוספות</summary>
+      <div class="fields">
+        <div class="fld full"><label for="rMatch">טקסט לזיהוי בשורת הבנק</label><input id="rMatch" name="match" maxlength="120" dir="auto" autocomplete="off" placeholder="הראל, משכנתא, שם המעסיק"><small>לא חובה. עוזר לזהות שהתנועה ירדה או נכנסה.</small></div>
+        <div class="fld"><label for="rTol">סטיית סכום</label><select id="rTol" name="tolerancePct"><option value="5">קבוע (עד 5%)</option><option value="10" selected>כמעט קבוע (עד 10%)</option><option value="40">משתנה (עד 40%)</option><option value="80">משתנה מאוד (עד 80%)</option><option value="1000">בלי בדיקת סכום</option></select></div>
+        <div class="fld"><label for="rGrace">ימי המתנה לפני התראה</label><input id="rGrace" name="graceDays" type="number" inputmode="numeric" min="0" max="20" value="3" required></div>
+        <div class="fld" id="startBox"><label for="rStart">מתאריך</label><input id="rStart" name="startDate" type="date"><small>לא חובה</small></div>
+        <div class="fld" id="endBox"><label for="rEnd">עד תאריך</label><input id="rEnd" name="endDate" type="date"><small>לא חובה. למשל תשלום ההלוואה האחרון</small></div>
+        <div class="fld full"><label for="rNote">הערה</label><input id="rNote" placeholder=" " name="note" maxlength="300" dir="auto" autocomplete="off"></div>
+        <label class="check full"><input name="active" type="checkbox" checked><span>פעיל. בלי הסימון הפריט נשמר אבל לא נכלל בתחזית.</span></label>
+      </div>
+    </details>
+    <p id="formErr" class="msg bad" role="alert" hidden></p>
+    <div class="actions">
       <button type="button" id="delBtn" class="btn danger" hidden>מחיקה</button>
+      <button type="button" id="dupBtn" class="btn" title="פותח הוראה חדשה עם אותם פרטים" hidden>שכפול</button>
       <span class="spacer"></span>
       <button type="button" id="cancelBtn" class="btn">ביטול</button>
-      <button type="submit" class="btn primary">שמירה</button>
+      <button type="submit" id="saveBtn" class="btn primary">שמירה</button>
     </div>
   </form>
 </dialog>
 
-<dialog id="alertsDlg">
-  <div class="row-between"><h3>התראות פעילות</h3><button class="btn" id="alertsClose">סגור</button></div>
-  <div id="alertsList" class="alerts"></div>
+<dialog id="balDlg" class="compact" aria-labelledby="balTitle">
+  <form id="balForm" method="dialog" class="stack">
+    <h2 id="balTitle">עדכון יתרה</h2>
+    <p class="muted small">הבנק לא מחזיר יתרה, ולכן היא מחושבת מהסכום שהוזן ומהתנועות שאחריו. אם היא לא תואמת לבנק, אפשר לתקן כאן.</p>
+    <div class="fld"><label for="balInput">היתרה עכשיו באפליקציית הבנק (₪)</label><input id="balInput" type="number" inputmode="decimal" step="0.01" required></div>
+    <p id="balErr" class="msg bad" role="alert" hidden></p>
+    <div class="actions"><span class="spacer"></span><button type="button" id="balCancel" class="btn">ביטול</button><button type="submit" id="balSave" class="btn primary">שמירה</button></div>
+  </form>
 </dialog>
+
+<dialog id="alertsDlg" aria-labelledby="alertsTitle" closedby="any">
+  <div class="stack">
+    <div class="between"><h2 id="alertsTitle">התראות פעילות</h2><button type="button" class="btn small" id="alertsClose">סגירה</button></div>
+    <div id="alertsList" class="stack tight"></div>
+    <div id="alertsMore" class="stack tight"></div>
+  </div>
+</dialog>
+<noscript><p class="empty">כדי להציג את CashWatch צריך להפעיל JavaScript בדפדפן.</p></noscript>
 <script src="app.js" type="module"></script>
 </body>
 </html>

@@ -1,7 +1,6 @@
-import fs from 'node:fs';
 import { withBrowserLock } from './lock.ts';
 import { closeBrowser } from './browserLifecycle.ts';
-import { clearProfileLocks, resolveBrowserPath } from './profile.ts';
+import { launchBrowser } from './browsers.ts';
 
 /**
  * כניסה ידנית חד-פעמית: חלון דפדפן גלוי עם הפרופיל הקבוע של המקור. המשתמש מתחבר בעצמו
@@ -12,13 +11,8 @@ export function interactiveLogin(opts: { profileDir: string; url: string; onOpen
 }
 
 async function interactiveLoginLocked(opts: { profileDir: string; url: string; onOpen?: () => void }): Promise<void> {
-  fs.mkdirSync(opts.profileDir, { recursive: true });
-  clearProfileLocks(opts.profileDir);
-  const puppeteer = (await import('puppeteer')).default;
-  const browser = await puppeteer.launch({
+  const browser = await launchBrowser(opts.profileDir, {
     headless: false,
-    executablePath: await resolveBrowserPath(),
-    userDataDir: opts.profileDir,
     defaultViewport: null,
     ignoreDefaultArgs: ['--enable-automation'],
     args: ['--disable-blink-features=AutomationControlled', '--start-maximized'],

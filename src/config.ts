@@ -36,6 +36,8 @@ const bankSchema = z.object({
   alertBelow: z.number().default(0),
   /** מסגרת אוברדראפט (להצגה בדשבורד בלבד) */
   overdraftLimit: z.number().default(0),
+  /** מושהה: לא נאסף אוטומטית, והנתונים שכבר נאספו נשארים */
+  paused: z.boolean().optional(),
 });
 
 const cardSchema = z.object({
@@ -49,6 +51,7 @@ const cardSchema = z.object({
   /** יום בחודש בו יורד החיוב. אם לא צוין – מזהים אוטומטית מהנתונים */
   billingDay: z.number().int().min(1).max(31).optional(),
   chargeMatch: z.string().optional(),
+  paused: z.boolean().optional(),
 });
 
 const emailSchema = z.object({
@@ -103,11 +106,17 @@ export const configSchema = z.object({
     publicUrl: z.string().optional(),
     /** מצב בלי דשבורד: לא מגישים את ממשק המשתמש ולא פותחים חלון. נשאר ה-API (ושרת ההגדרות המקומי) */
     headless: z.boolean().default(false),
-  }).default({ host: '127.0.0.1', port: 8080, headless: false }),
+    /** שמות מחשב שמותר לפנות דרכם (למשל mypc.local). localhost וכתובות IP מותרים תמיד */
+    allowedHosts: z.array(z.string().regex(/^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/i, 'שם מחשב בלבד, בלי http:// ובלי פורט')).max(20).default([]),
+  }).default({ host: '127.0.0.1', port: 8080, headless: false, allowedHosts: [] }),
   /** עדכון גרסאות מ-GitHub Releases */
   update: z.object({ autoCheck: z.boolean().default(true), repo: z.string().default('AIIB1010/cashwatch') }).default({ autoCheck: true, repo: 'AIIB1010/cashwatch' }),
   /** חיבורים החוצה: Webhook שמקבל תנועות חדשות וסיכום ריצה (החתימה נשמרת מוצפנת בסודות) */
-  integrations: z.object({ webhookUrl: z.string().default('') }).default({ webhookUrl: '' }),
+  integrations: z.object({
+    webhookUrl: z.string().default(''),
+    /** מתיר לשם מתחם להצביע לכתובת ברשת הביתית (כתובת IP פרטית מפורשת מותרת גם בלי זה) */
+    allowLan: z.boolean().default(false),
+  }).default({ webhookUrl: '', allowLan: false }),
   banks: z.array(bankSchema).default([]),
   cards: z.array(cardSchema).default([]),
   alerts: z.object({

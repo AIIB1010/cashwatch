@@ -123,6 +123,8 @@ export interface Occurrence {
   state: OccurrenceState;
   matchedTxnId?: string;
   matchedAmount?: number;
+  /** המשתמש סימן שהמועד הזה טופל או מדולג, ולכן הוא לא בתחזית ולא בהתראות */
+  manual?: boolean;
 }
 
 export interface CardCharge {
@@ -163,7 +165,8 @@ export interface Finding {
     | 'card-mismatch'
     | 'scrape-failed'
     | 'stale-data'
-    | 'no-balance';
+    | 'no-balance'
+    | 'data-integrity';
   severity: Severity;
   title: string;
   body: string;

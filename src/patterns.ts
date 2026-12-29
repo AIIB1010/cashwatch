@@ -17,9 +17,9 @@ export function cleanupIssuerItems(store: AppContext['store']): number {
  * סורק את היסטוריית התנועות בבנק, מזהה הוצאות/הכנסות שחוזרות בקביעות,
  * ושומר אותן כהוראות קבועות (מסומנות "אוטומטי", וממתינות לאישור המשתמש).
  */
-export function detectAndFile(ctx: AppContext): DetectedPattern[] {
+export function detectAndFile(ctx: AppContext, asked = false): DetectedPattern[] {
   const { config, store } = ctx;
-  if (!config.recurring.autoDetect) return [];
+  if (!asked && !config.recurring.autoDetect) return []; // לחיצה על "סרוק היסטוריה" עובדת גם כשהזיהוי האוטומטי כבוי
   const today = todayIn(config.timezone, ctx.nowFn?.() ?? new Date());
   const banks = new Set(config.banks.map((b) => b.id));
   const bankTxns = store.getTxns('bank', addDays(today, -400)).filter((t) => banks.has(t.accountRef));
@@ -53,6 +53,18 @@ export interface DetectionInfo {
 export function explainDetection(ctx: AppContext): DetectionInfo {
   const { config, store } = ctx;
   const today = todayIn(config.timezone, ctx.nowFn?.() ?? new Date());
+  // החישוב הכבד ביותר בטעינת הלוח, ותלוי רק במסד, בתאריך ובהגדרות. בזיכרון בלבד, ולכן שינוי בקוד הזיהוי מתחיל נקי
+  const key = JSON.stringify([store.token(), today, config.recurring.autoDetect, config.banks, config.cards]);
+  const hit = explained.get(store);
+  if (hit?.key === key) return hit.info;
+  const info = computeDetection(ctx, today);
+  explained.set(store, { key, info });
+  return info;
+}
+const explained = new WeakMap<AppContext['store'], { key: string; info: DetectionInfo }>();
+
+function computeDetection(ctx: AppContext, today: string): DetectionInfo {
+  const { config, store } = ctx;
   const all = store.getTxns('bank', addDays(today, -400));
   const accounts = config.banks.map((b) => {
     const mine = all.filter((t) => t.accountRef === b.id).map((t) => t.date).sort();

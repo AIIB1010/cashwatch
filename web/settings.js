@@ -1,503 +1,733 @@
-import { h, ils, ago, api, avatar, providerIcon } from './ui.js';
+import { h, fill, money, ago, dmy, plural, isFailed, api, send, sleep, waitJob, toast, feedback, act, btn, ask, field, avatar, providerIcon, logosChanged, saveFile, copy, failureShot } from './ui.js';
 
 let S = null;
 let root = null;
 const jobView = new Map(); // sourceId -> () => Node
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const tag = (cls, text) => h('span', { class: `tag ${cls}` }, text);
-const field = (label, input, hint) => h('label', { class: 'fld' }, h('span', {}, label), input, hint ? h('small', { class: 'muted' }, hint) : null);
-const inp = (attrs = {}) => h('input', { autocomplete: 'off', ...attrs });
-function secretInput(placeholder) {
-  const el = inp({ type: 'password', placeholder, autocomplete: 'new-password', readonly: true, onfocus: (e) => e.target.removeAttribute('readonly') });
-  const btn = h('button', { type: 'button', tabindex: -1, onclick: () => { const show = el.type === 'password'; el.type = show ? 'text' : 'password'; btn.textContent = show ? 'הסתר' : 'הצג'; } }, 'הצג');
-  const wrap = h('span', { class: 'pwd' }, el, btn);
-  wrap.input = el;
-  return wrap;
-}
+const inp = (attrs = {}) => h('input', { autocomplete: 'off', ...attrs, placeholder: attrs.placeholder ?? ' ' });
+/** שדה שלא מתמלא לבד מסיסמאות שמורות בדפדפן: ננעל עד שנכנסים אליו */
 const plainInput = (attrs = {}) => inp({ readonly: true, onfocus: (e) => e.target.removeAttribute('readonly'), ...attrs });
-const PINGWA_JOIN_URL = 'https://wa.me/48697317731?text=join';
+function secretInput(attrs = {}) {
+  const input = plainInput({ type: 'password', autocomplete: 'new-password', dir: 'ltr', ...attrs });
+  const toggle = h('button', { type: 'button', 'aria-pressed': 'false', 'aria-label': 'הצגת הסיסמה', onclick: () => {
+    const show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    toggle.textContent = show ? 'הסתרה' : 'הצגה';
+    toggle.setAttribute('aria-pressed', String(show));
+  } }, 'הצגה');
+  return Object.assign(h('span', { class: 'pwd' }, input, toggle), { input });
+}
+const KEEP = '•••••• שמורה. ריק = בלי שינוי';
+const check = (input, ...text) => h('label', { class: 'check' }, input, h('span', {}, text));
+const switchBox = (input, text, cls = '') => h('label', { class: `switch ${cls}` }, input, h('span', { class: 'slider' }), h('span', {}, text));
+const options = (list, selected) => list.map(([value, text]) => h('option', { value, selected: value === selected }, text));
+const actions = (...kids) => h('div', { class: 'actions' }, kids);
+const external = (href, text, cls) => h('a', { class: cls, href, target: '_blank', rel: 'noopener noreferrer' }, text);
 const providerName = (id) => S.providers.find((p) => p.id === id)?.name ?? id;
+const PINGWA_JOIN_URL = 'https://wa.me/48697317731?text=join';
 
-export async function renderSettings(el) {
+// ---------------------------------------------------------------- מבנה הדף
+const SECTIONS = [
+  ['banks', 'חשבונות בנק', () => sourcesSection('bank')],
+  ['cards', 'כרטיסי אשראי', () => sourcesSection('card')],
+  ['alerts', 'התראות', notificationsSection],
+  ['general', 'כללי', generalSection],
+  ['backup', 'גיבוי ושחזור', backupSection],
+  ['security', 'אבטחה', securitySection],
+  ['updates', 'עדכונים', updatesSection],
+  ['api', 'חיבור לתוכנות אחרות', apiSection],
+  ['log', 'יומן', logSection],
+];
+/** כל אזור בהגדרות נראה אותו דבר: כותרת, הסבר ופעולה בראש, ומתחתם כרטיס */
+const section = (id, desc, action, ...kids) => h('section', { id: `s-${id}`, 'aria-labelledby': `t-${id}` },
+  h('div', { class: 'between' }, h('div', { class: 'stack tight grow' }, h('h2', { id: `t-${id}` }, SECTIONS.find((x) => x[0] === id)[1]), desc ? h('p', { class: 'muted small' }, desc) : null), action), kids);
+const duo = (...kids) => h('div', { class: 'duo' }, kids);
+const card = (...kids) => h('div', { class: 'card stack' }, kids);
+
+const scrollToSection = (target) => document.getElementById(`s-${target}`)?.scrollIntoView();
+
+/** fresh = כניסה לדף (טוענים מחדש). אחרת רק עוברים לאזור, בלי למחוק מה שהוקלד */
+export async function renderSettings(el, target, fresh, sourceId) {
   root = el;
-  await reload();
+  if (!fresh && S) { scrollToSection(target); return openById(sourceId); }
+  if (!root.children.length) fill(root, h('div', { class: 'stack', 'aria-busy': 'true' }, h('span', { class: 'sr' }, 'טוען הגדרות…'), h('div', { class: 'skeleton' }), h('div', { class: 'skeleton tall' })));
+  try {
+    await reload();
+    if (target) scrollToSection(target);
+    openById(sourceId);
+  } catch (e) {
+    S = null;
+    if (e.locked) return void fill(root); // מסך הנעילה מוצג מעל
+    fill(root, h('div', { class: 'note bad' }, h('div', { class: 'between' }, h('div', { class: 'grow' }, h('b', {}, 'ההגדרות לא נטענו'), h('p', { class: 'small' }, e.message)),
+      btn('ניסיון חוזר', '', () => renderSettings(el, target, true)))));
+  }
 }
 
-async function reload() {
-  S = await api('/api/settings');
-  draw();
+/** קישור ישיר לעריכה של חשבון: ‎#settings/banks/<מזהה>. הכתובת מתקצרת כדי שרענון לא יפתח שוב את החלון */
+function openById(id) {
+  const src = id && S?.sources.find((x) => x.id === id);
+  if (!id) return;
+  history.replaceState(null, '', location.hash.split('/').slice(0, 2).join('/'));
+  if (src && S.editable && !document.querySelector('dialog[open]')) openSourceDialog(src.kind, src);
+}
+
+const refresh = async () => { S = await api('/api/settings'); };
+async function reload() { await refresh(); draw(); }
+/** מחליף אזורים בודדים, כדי שמה שהוקלד באזורים אחרים לא יימחק */
+async function redraw(...ids) {
+  await refresh();
+  for (const id of ids) document.getElementById(`s-${id}`)?.replaceWith(SECTIONS.find((x) => x[0] === id)[2]());
+  spy();
+}
+
+let observer = null;
+/** מסמן בסרגל את האזור שנמצא עכשיו על המסך */
+function spy() {
+  observer?.disconnect();
+  observer = new IntersectionObserver((entries) => {
+    const hit = entries.find((e) => e.isIntersecting);
+    if (!hit) return;
+    for (const a of root.querySelectorAll('.tabs a')) {
+      const on = `s-${a.dataset.section}` === hit.target.id;
+      if (!on) { a.removeAttribute('aria-current'); continue; }
+      a.setAttribute('aria-current', 'true');
+      // במסך צר הסרגל נגלל לצדדים: מביאים את הפעיל למרכז, בלי להפריע לגלילה של הדף
+      const nav = a.parentElement, [n, r] = [nav, a].map((x) => x.getBoundingClientRect());
+      nav.scrollBy({ left: (r.left + r.right - n.left - n.right) / 2 });
+    }
+  }, { rootMargin: '-90px 0px -65% 0px' });
+  root.querySelectorAll('section').forEach((x) => observer.observe(x));
 }
 
 function draw() {
-  root.replaceChildren(...[
-    !S.editable ? h('p', { class: 'muted' }, 'מצב הדגמה – ההגדרות לקריאה בלבד.') : null,
-    S.legacySecretsFile ? h('div', { class: 'alert warn', style: 'flex-direction:column;align-items:flex-start' },
-      h('b', {}, 'נמצא קובץ secrets.yaml עם סיסמאות בטקסט גלוי'),
-      h('div', { class: 'small' }, 'הוא נשאר מהגרסאות הראשונות. הסיסמאות כבר שמורות מוצפנות במערכת, ולכן הקובץ מיותר ומסוכן: כל מי שמגיע אליו רואה את הסיסמאות. מומלץ למחוק אותו.'),
-      h('button', { class: 'btn danger', onclick: async () => {
-        if (!confirm('למחוק לצמיתות את secrets.yaml? (הסיסמאות השמורות במערכת לא נפגעות)')) return;
-        try { await api('/api/settings/legacy-secrets/delete', { method: 'POST', body: '{}' }); await reload(); } catch (e) { alert(e.message); }
-      } }, 'מחק את הקובץ')) : null,
-    sourcesSection('bank'),
-    sourcesSection('card'),
-    notificationsSection(),
-    updatesSection(),
-    securitySection(),
-    apiSection(),
-    generalSection(),
-    h('p', { class: 'muted small' }, 'פרטי ההתחברות נשמרים מוצפנים במחשב שלך בלבד ואינם נשלחים לשום מקום חוץ מאתר הבנק/חברת האשראי עצמם.'),
-  ].filter(Boolean));
+  fill(root,
+    h('nav', { class: 'tabs', 'aria-label': 'אזורים בהגדרות' }, SECTIONS.map(([id, title]) => h('a', { href: `#settings/${id}`, 'data-section': id, onclick: () => scrollToSection(id) }, title))),
+    !S.editable ? h('div', { class: 'note' }, 'מצב הדגמה: ההגדרות מוצגות לקריאה בלבד.') : null,
+    S.legacySecretsFile ? cleanupNote('נמצא קובץ secrets.yaml עם סיסמאות בטקסט גלוי',
+      'הוא נשאר מהגרסאות הראשונות. הסיסמאות כבר שמורות מוצפנות, אז הקובץ מיותר, וכל מי שמגיע אליו יכול לקרוא אותן.', 'מחיקת הקובץ',
+      ['למחוק לצמיתות את secrets.yaml?', 'הסיסמאות השמורות בתוכנה לא נפגעות.'], '/api/settings/legacy-secrets/delete') : null,
+    S.legacyDiagnostics ? cleanupNote(`נמצאו ${plural(S.legacyDiagnostics, 'קובץ אבחון אחד', 'קובצי אבחון')} לא מוצפנים מגרסאות קודמות`,
+      'אלה צילומי מסך של כשלים ונתוני אבחון, ויכולים להופיע בהם פרטי חשבון. קבצים חדשים נשמרים מוצפנים.', 'מחיקת הקבצים',
+      ['למחוק לצמיתות את קובצי האבחון הישנים?', 'הנתונים וההגדרות לא נפגעים.'], '/api/settings/legacy-diagnostics/delete') : null,
+    SECTIONS.map(([, , build]) => build()));
+  spy();
+}
+
+function cleanupNote(title, text, action, [question, detail], path) {
+  const box = h('div', { class: 'note warn' }, h('div', {}, h('b', {}, title), h('p', { class: 'small' }, text)),
+    actions(btn(action, 'danger', async () => { if (!await ask(question, detail, 'מחיקה', { danger: true })) return; await send('POST', path); box.remove(); toast('נמחק.'); })));
+  return box;
 }
 
 // ---------------------------------------------------------------- מקורות
 function sourcesSection(kind) {
-  const list = S.sources.filter((s) => s.kind === kind);
-  const title = kind === 'bank' ? 'חשבונות בנק' : 'כרטיסי אשראי';
-  const bankLabel = new Map(S.sources.filter((s) => s.kind === 'bank').map((b) => [b.id, b.label]));
-  return h('section', {},
-    h('div', { class: 'row-between' }, h('h3', {}, title),
-      h('button', { class: 'btn', disabled: !S.editable, onclick: () => openSourceDialog(kind, null) }, kind === 'bank' ? '+ הוספת בנק' : '+ הוספת כרטיס אשראי')),
-    h('div', { class: 'card' }, list.length ? list.map((src) => sourceRow(src, bankLabel)) : h('div', { class: 'empty' }, kind === 'bank' ? 'עוד לא הוגדר חשבון בנק.' : 'עוד לא הוגדר כרטיס אשראי.')));
+  const bank = kind === 'bank';
+  const list = S.sources.filter((x) => x.kind === kind);
+  const bankLabel = new Map(S.sources.filter((x) => x.kind === 'bank').map((b) => [b.id, b.label]));
+  const noBank = !bank && !bankLabel.size;
+  return section(bank ? 'banks' : 'cards',
+    bank ? 'פרטי ההתחברות נשמרים מוצפנים במחשב הזה, ונשלחים רק לאתר הבנק או חברת האשראי.' : 'מספיק להוסיף כל חברת אשראי פעם אחת. כל הכרטיסים שלה יזוהו לבד.',
+    h('button', { type: 'button', class: `btn${list.length || noBank ? '' : ' primary'}`, disabled: !S.editable || noBank, onclick: () => openSourceDialog(kind, null) }, bank ? 'הוספת בנק' : 'הוספת כרטיס אשראי'),
+    card(list.length ? list.map((src) => sourceRow(src, bankLabel)) : h('p', { class: 'empty' }, bank ? 'עוד לא נוסף חשבון בנק.' : noBank ? 'קודם מוסיפים חשבון בנק, כי ממנו יורד החיוב של הכרטיס.' : 'עוד לא נוסף כרטיס אשראי.')));
 }
 
 function sourceRow(src, bankLabel) {
   const st = src.status;
-  const failed = st?.lastError && (!st.lastSuccessAt || st.lastAttemptAt > st.lastSuccessAt);
-  const status = failed ? tag('bad', 'האיסוף האחרון נכשל') : st?.lastSuccessAt ? tag('ok', `נאסף ${ago(st.lastSuccessAt)}`) : tag('neutral', 'טרם נאסף');
-  const jobBox = h('div', { class: 'job', 'data-job': src.id });
-  const cur = jobView.get(src.id);
-  if (cur) jobBox.replaceChildren(cur());
+  const failed = isFailed(st) && !src.paused;
+  const pause = async () => {
+    await send('PUT', `/api/settings/sources/${src.id}/paused`, { paused: !src.paused });
+    toast(src.paused ? `${src.label} חזר לאיסוף האוטומטי.` : `${src.label} מושהה. הוא לא ייאסף עד שתחזיר אותו.`);
+    await redraw('banks', 'cards');
+  };
+  const jobBox = h('div', { class: 'job', role: 'status', 'data-job': src.id }, jobView.get(src.id)?.());
   return h('div', { class: 'src-row' },
-    h('div', { class: 'src-head' }, providerIcon(src.provider, src.label),
-      h('div', { class: 'src-main' },
-        h('div', {}, h('b', {}, src.label), h('span', { class: 'muted small' }, ` · ${providerName(src.provider)}`),
-          src.kind === 'card' ? h('span', { class: 'muted small' }, ` · יורד מ: ${bankLabel.get(src.fundingAccount) ?? '—'}`) : null),
-        h('div', {}, status, ' ', src.hasProfile ? tag('neutral', 'מכשיר נשמר') : null,
-          src.status?.failureScreenshotAvailable ? h('a', { class: 'small', style: 'margin-inline-start:8px', href: `/api/failures/${src.id}`, target: '_blank', rel: 'noopener' }, 'צילום מסך של הכישלון ↗') : null))),
-    h('div', { class: 'src-actions' },
-      h('button', { class: 'btn', onclick: () => startJob(src, 'test') }, 'בדוק חיבור'),
-      h('button', { class: 'btn' + (failed || !src.hasProfile ? ' primary' : ''), title: failed ? 'פותח את דף הכשל האחרון באותו פרופיל כדי להשלים אימות או כניסה' : 'פותח חלון דפדפן במחשב הזה כדי להתחבר פעם אחת (כולל קוד אימות), והבנק זוכר את המכשיר', onclick: () => startJob(src, 'browser-login') }, failed ? 'פתח אימות/דף כשל' : 'כניסה ראשונה'),
-      h('button', { class: 'btn', onclick: () => openSourceDialog(src.kind, src) }, 'עריכה'),
-      h('button', { class: 'btn danger', onclick: () => removeSource(src) }, 'מחיקה')),
+    h('div', { class: 'acc-id' }, providerIcon(src.provider, src.label),
+      h('div', {},
+        h('div', { class: 'cluster' }, h('h3', {}, src.label), h('span', { class: 'muted small' }, [providerName(src.provider), src.kind === 'card' ? `יורד מ${bankLabel.get(src.fundingAccount) ?? 'חשבון שלא נמצא'}` : null].filter(Boolean).join(' · ')),
+          src.paused ? tag('warn', 'מושהה') : failed ? tag('bad', 'האיסוף האחרון נכשל') : st?.lastSuccessAt ? tag('ok', `נאסף ${ago(st.lastSuccessAt)}`) : tag('', 'עוד לא נאסף'),
+          failed && st.failureScreenshotAvailable ? failureShot(src) : null))),
+    h('div', { class: 'cluster' },
+      btn('בדוק חיבור', failed || !st?.lastSuccessAt ? '' : 'small', () => startJob(src, 'test'), { title: 'אוסף עכשיו נתונים מהמקור הזה' }),
+      btn(failed ? 'פתח אימות' : 'כניסה ראשונה', failed || !st?.lastSuccessAt ? 'primary' : 'small', () => startJob(src, 'browser-login'),
+        { title: failed ? 'פותח בחלון דפדפן את הדף שבו האיסוף נכשל, כדי להשלים אימות או כניסה' : 'פותח חלון דפדפן להתחברות חד-פעמית, כולל קוד אימות. אחריה הבנק זוכר את המחשב' }),
+      h('button', { type: 'button', class: `btn${failed || !st?.lastSuccessAt ? '' : ' small'}`, disabled: !S.editable, onclick: () => openSourceDialog(src.kind, src) }, 'עריכה'),
+      src.provider === 'oneZero' ? btn(src.credentials.present.otpLongTermToken ? 'אימות מחדש ב-SMS' : 'אימות ב-SMS', src.credentials.present.otpLongTermToken ? 'small' : 'primary', () => otpDialog(src)) : null,
+      S.editable ? btn(src.paused ? 'חידוש' : 'השהיה', 'small ghost', pause, { title: src.paused ? 'מחזיר לאיסוף האוטומטי' : 'מפסיק את האיסוף האוטומטי. הנתונים שנאספו נשארים' }) : null),
+    failed && !jobView.has(src.id) ? h('div', { class: 'job note bad small', style: 'white-space:pre-line' }, st.lastError) : null,
     jobBox);
 }
 
-function setJob(id, fn) {
-  jobView.set(id, fn);
-  const box = document.querySelector(`[data-job="${id}"]`);
-  if (box) box.replaceChildren(fn());
+/** One Zero: שליחת קוד ואז הקלדה שלו. הקוד הופך לטוקן שנשמר מוצפן */
+async function otpDialog(src) {
+  await send('POST', `/api/settings/sources/${src.id}/otp`);
+  const code = inp({ inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '\\d{4,8}', required: true, dir: 'ltr', autofocus: true });
+  const fb = feedback();
+  const ok = h('button', { type: 'submit', class: 'btn primary' }, 'אימות');
+  const dlg = h('dialog', { class: 'compact', 'aria-labelledby': 'otpTitle' }, h('form', { method: 'dialog', class: 'stack', onsubmit: (e) => {
+    e.preventDefault();
+    act(ok, async () => {
+      await send('POST', `/api/settings/sources/${src.id}/otp/verify`, { code: code.value.trim() });
+      dlg.close();
+      toast('האימות נשמר. מעכשיו הכניסה אוטומטית.');
+      await redraw('banks', 'cards');
+    }, fb);
+  } },
+    h('h2', { id: 'otpTitle' }, `אימות ${src.label}`), h('p', { class: 'small muted' }, 'הבנק שלח עכשיו קוד ב-SMS לטלפון ששמור בפרטי ההתחברות. הקוד תקף לכמה דקות.'), field('הקוד מההודעה', code), fb.el,
+    h('div', { class: 'actions' }, btn('שליחת קוד חדש', 'ghost', async () => { await send('POST', `/api/settings/sources/${src.id}/otp`); code.value = ''; fb.say('ok', 'נשלח קוד חדש.'); }, { fb }), h('span', { class: 'spacer' }), h('button', { type: 'button', class: 'btn', onclick: () => dlg.close() }, 'ביטול'), ok)));
+  dlg.addEventListener('close', () => dlg.remove());
+  document.body.append(dlg);
+  dlg.showModal();
+}
+
+function setJob(id, build) {
+  jobView.set(id, build);
+  const box = document.querySelector(`[data-job="${CSS.escape(id)}"]`);
+  if (box) fill(box, build());
 }
 
 async function startJob(src, what) {
+  const waiting = (text) => () => h('div', { class: 'note small' }, h('span', { class: 'cluster' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), text));
+  const failure = (text) => () => h('div', { class: 'note bad small', style: 'white-space:pre-line' }, text);
   try {
-    setJob(src.id, () => h('div', { class: 'muted' }, 'מתחיל…'));
-    const { jobId } = await api(`/api/settings/sources/${src.id}/${what}`, { method: 'POST', body: '{}' });
-    for (;;) {
-      const j = await api(`/api/jobs/${jobId}`);
-      setJob(src.id, () => renderJob(j));
-      if (j.state !== 'running') {
-        // אחרי כניסה ראשונה מוצלחת – בודקים אוטומטית שההתחברות הרובוטית עובדת
-        if (what === 'browser-login' && j.state === 'done') { await sleep(800); return startJob(src, 'test'); }
-        if (what === 'test') await reload();
-        break;
-      }
-      await sleep(2000);
-    }
-  } catch (e) {
-    setJob(src.id, () => h('div', { class: 'err' }, e.message));
-  }
+    setJob(src.id, waiting('מתחיל…'));
+    const { jobId } = await send('POST', `/api/settings/sources/${src.id}/${what}`);
+    const job = await waitJob(jobId, (j) => { if (j.state === 'running') setJob(src.id, waiting(j.message || (what === 'test' ? 'בודק חיבור. זה יכול לקחת כמה דקות.' : 'פותח חלון דפדפן…'))); });
+    setJob(src.id, job.state === 'error' ? failure(job.error) : () => jobResult(job));
+    await redraw('banks', 'cards');
+  } catch (e) { setJob(src.id, failure(e.message)); }
 }
 
-function renderJob(j) {
-  if (j.state === 'running') return h('div', { class: 'muted' }, j.kind === 'login' ? j.message || 'פותח חלון…' : 'בודק חיבור… (יכול לקחת עד כמה דקות)');
-  if (j.state === 'error') return h('div', { class: 'err', style: 'white-space:pre-wrap' }, '❌ ', j.error);
-  if (j.kind === 'login') return h('div', { class: 'ok' }, '✅ ', j.message);
-  const accounts = j.result.accounts;
-  return h('div', { class: 'ok' }, h('div', {}, `✅ הנתונים נאספו ונשמרו – ${accounts.length} ${accounts.length === 1 ? 'חשבון/כרטיס' : 'חשבונות/כרטיסים'}`),
-    j.result.balanceMissing ? h('div', { class: 'small', style: 'color:var(--warn)' }, '⚠️ הבנק לא החזיר יתרה. עבור ללוח הבקרה, בכרטיס החשבון: שם תוכל לבחור את היתרה מתוך הערכים שהבנק החזיר, או להזין אותה ידנית (פעם אחת).', (j.result.balanceHints || []).length ? ` ערכים שהבנק החזיר: ${[...new Set(j.result.balanceHints.map((x) => ils(x.value)))].slice(0, 6).join(' · ')}` : '') : null,
-    j.result.newPatterns ? h('div', { class: 'small' }, `🔎 זוהו ${j.result.newPatterns} הוראות קבועות חדשות מההיסטוריה (תוכל לאשר אותן בלוח הבקרה)`) : null,
-    accounts.map((a) => h('div', { class: 'small' },
-      `${a.account}${a.balance != null ? ` · יתרה ${ils(a.balance)}` : ''} · ${a.txnCount} תנועות${a.pending ? ` (${a.pending} ממתינות)` : ''}${a.from ? ` · מ-${a.from} עד ${a.to}` : ''}`,
-      a.latest.map((t) => h('div', { class: 'muted small' }, `   ${t.date}  ${ils(t.amount)}  ${t.description}`)))));
-}
-
-async function removeSource(src) {
-  if (!confirm(`למחוק את "${src.label}" ואת כל הנתונים שנאספו ממנו?`)) return;
-  try { await api(`/api/settings/sources/${src.id}`, { method: 'DELETE' }); jobView.delete(src.id); await reload(); } catch (e) { alert(e.message); }
+function jobResult(j) {
+  const r = j.result ?? {};
+  const patterns = r.newPatterns ? h('p', {}, `זוהו ${plural(r.newPatterns, 'הוראה קבועה חדשה אחת', 'הוראות קבועות חדשות')}. אפשר לאשר אותן בלוח הבקרה.`) : null;
+  if (j.kind === 'login') return h('div', { class: 'note ok small' }, h('b', {}, j.message), patterns);
+  return h('div', { class: 'note ok small' }, h('b', {}, 'החיבור תקין והנתונים נשמרו.'),
+    r.balanceMissing ? h('p', {}, 'הבנק לא החזיר יתרה. בלוח הבקרה, בכרטיס של החשבון, אפשר לבחור או להזין אותה פעם אחת. ', h('a', { href: '#' }, 'ללוח הבקרה')) : null,
+    patterns,
+    r.accounts.map((a) => h('div', {}, h('b', {}, a.account), a.balance != null ? [' · יתרה ', money(a.balance)] : null, ` · ${plural(a.txnCount, 'תנועה אחת', 'תנועות')}`, a.pending ? ` (מהן ${a.pending} ממתינות)` : null, a.from ? ` · ${dmy(a.from)} עד ${dmy(a.to)}` : null,
+      a.latest.length ? h('ul', { class: 'muted' }, a.latest.map((t) => h('li', {}, `${dmy(t.date)} `, money(t.amount), ' ', h('bdi', {}, t.description)))) : null)));
 }
 
 function openSourceDialog(kind, src) {
-  const banks = S.sources.filter((s) => s.kind === 'bank');
+  const bank = kind === 'bank';
+  const banks = S.sources.filter((x) => x.kind === 'bank');
   const providers = S.providers.filter((p) => p.kind === kind);
-  const dlg = h('dialog', {});
-  const err = h('p', { class: 'err', hidden: true });
-  const provSel = h('select', { disabled: !!src }, providers.map((p) => h('option', { value: p.id, selected: src?.provider === p.id }, p.name)));
-  const label = inp({ value: src?.label ?? '', maxlength: 60, placeholder: kind === 'bank' ? 'אופציונלי, למשל: הפועלים – משותף' : 'אופציונלי, למשל: ישראכרט שלי' });
+  const dlg = h('dialog', { 'aria-labelledby': 'srcTitle' });
+  const fb = feedback();
+  fb.el.setAttribute('role', 'alert');
+  const provSel = h('select', { disabled: !!src }, options(providers.map((p) => [p.id, p.name]), src?.provider));
+  const label = inp({ value: src?.label ?? '', maxlength: 60, dir: 'auto', placeholder: bank ? 'הפועלים משותף' : 'ישראכרט שלי' });
   const credBox = h('div', { class: 'fields' });
   const note = h('p', { class: 'muted small' });
-  const credInputs = {};
+  let credInputs = {};
 
   const drawCreds = () => {
     const p = providers.find((x) => x.id === provSel.value);
-    credBox.replaceChildren();
-    for (const k of Object.keys(credInputs)) delete credInputs[k];
-    for (const f of p.fields) {
+    credInputs = {};
+    fill(credBox, p.fields.map((f) => {
       const have = src?.credentials?.present?.[f.key];
-      const holder = f.secret ? secretInput(have ? '•••••• (השאר ריק כדי לא לשנות)' : '') : plainInput({ value: src?.credentials?.values?.[f.key] ?? '', name: `cw-${f.key}` });
-      credInputs[f.key] = f.secret ? holder.input : holder;
-      credBox.append(field(f.label + (f.optional ? ' (אופציונלי)' : ''), holder, f.hint));
-    }
+      const attrs = { required: !f.optional && !have };
+      const control = f.secret ? secretInput({ ...attrs, placeholder: have ? KEEP : null }) : plainInput({ ...attrs, dir: 'auto', value: src?.credentials?.values?.[f.key] ?? '', name: `cw-${f.key}` });
+      credInputs[f.key] = control.input ?? control;
+      return field(f.label + (f.optional ? ' (לא חובה)' : ''), control, f.hint);
+    }));
     note.textContent = p.note ?? '';
+    note.hidden = !p.note;
   };
   provSel.addEventListener('change', drawCreds);
 
-  let extra;
-  const alertBelow = inp({ type: 'number', value: src?.alertBelow ?? 0 });
-  const overdraft = inp({ type: 'number', min: 0, value: src?.overdraftLimit ?? 0 });
-  const funding = h('select', {}, banks.map((b) => h('option', { value: b.id, selected: src?.fundingAccount === b.id }, b.label)));
-  const billingDay = inp({ type: 'number', min: 1, max: 31, value: src?.billingDay ?? '', placeholder: 'מזוהה אוטומטית' });
-  const chargeMatch = inp({ value: src?.chargeMatch ?? '', placeholder: 'ברירת מחדל לפי החברה' });
+  const alertBelow = inp({ type: 'number', step: 'any', value: src?.alertBelow ?? 0 });
+  const overdraft = inp({ type: 'number', step: 'any', min: 0, value: src?.overdraftLimit ?? 0 });
+  // חשבון למעקב מוצג רק כשהבנק החזיר כמה חשבונות באותה כניסה, או כשכבר נבחר אחד
+  const numbers = [...new Set([...(src?.accounts ?? []), src?.accountNumber].filter(Boolean))];
+  const digits = (n) => n.replace(/\D/g, '');
+  const current = numbers.find((n) => src.accountNumber && digits(n).endsWith(digits(src.accountNumber))) ?? '';
+  const account = bank && numbers.length && (numbers.length > 1 || src.accountNumber) ? h('select', {}, options([['', 'בחירה אוטומטית'], ...numbers.map((n) => [n, n])], current)) : null;
+  const funding = h('select', { required: true }, options(banks.map((b) => [b.id, b.label]), src?.fundingAccount));
+  const billingDay = inp({ type: 'number', inputmode: 'numeric', min: 1, max: 31, value: src?.billingDay ?? '', placeholder: 'מזוהה לבד' });
+  const chargeMatch = inp({ value: src?.chargeMatch ?? '', maxlength: 120, dir: 'auto', placeholder: 'לפי שם החברה' });
   const detected = src?.detectedCards ?? [];
   const refs = [...new Set([...detected.map((d) => d.ref), ...Object.keys(src?.cardOverrides ?? {})])];
   const mapSelects = {};
-  const cardMap = h('div', { class: 'card-map' });
-  for (const ref of refs) {
-    const count = detected.find((d) => d.ref === ref)?.count;
-    const sel = h('select', {}, [h('option', { value: '' }, 'כמו ברירת המחדל (למעלה)'), ...banks.map((b) => h('option', { value: b.id, selected: src?.cardOverrides?.[ref] === b.id }, b.label))]);
-    mapSelects[ref] = sel;
-    cardMap.append(h('div', { class: 'row' }, h('b', {}, `••${ref}`), count != null ? h('span', { class: 'muted small' }, `${count} תנועות`) : null, sel));
-  }
-  if (!refs.length) cardMap.append(h('p', { class: 'muted small' }, 'אחרי האיסוף הראשון יופיעו כאן כל הכרטיסים שזוהו תחת הכניסה הזו, ותוכל להגדיר לכל כרטיס מאיזה בנק הוא יורד. מספיק להירשם פעם אחת לכל חברת אשראי.'));
 
-  if (kind === 'bank') {
-    extra = h('div', { class: 'fields' },
-      field('התראה כשהיתרה הצפויה יורדת מתחת ל-₪', alertBelow, '0 = להתריע לפני כניסה למינוס'),
-      field('מסגרת אוברדראפט (להצגה בלבד)', overdraft));
-  } else {
-    extra = h('div', {},
-      banks.length ? null : h('p', { class: 'err' }, 'כדי להגדיר כרטיס צריך קודם להוסיף חשבון בנק, שממנו יורד החיוב.'),
-      h('div', { class: 'fields' },
-        field('החיוב יורד מחשבון', funding, 'כל הכרטיסים של החברה הזו ירדו מהחשבון הזה, אלא אם הגדרת חריג למטה'),
-        field('יום חיוב בחודש (אופציונלי)', billingDay)),
-      h('h4', {}, 'כרטיסים שזוהו'), cardMap,
-      h('details', {}, h('summary', {}, 'הגדרות מתקדמות'),
-        h('div', { class: 'fields' }, field('טקסט לזיהוי שורת החיוב בבנק', chargeMatch, 'למשל: ישראכרט. אפשר לכתוב כמה אפשרויות עם |'))));
-  }
+  const extra = bank
+    ? h('div', { class: 'fields' },
+      field('להתריע כשהיתרה הצפויה יורדת מתחת ל-₪', alertBelow, '0 = התראה לפני כניסה למינוס'),
+      field('מסגרת אוברדראפט (₪)', overdraft, 'להצגה בלבד'),
+      account ? field('חשבון למעקב', account, 'הבנק החזיר כמה חשבונות באותה כניסה. כדי לעקוב אחרי שניים, מוסיפים את הבנק פעם נוספת') : null)
+    : [h('div', { class: 'fields' },
+      field('החיוב יורד מחשבון', funding, 'לכל הכרטיסים של החברה, אלא אם נקבע אחרת לכרטיס מסוים'),
+      field('יום חיוב בחודש (לא חובה)', billingDay)),
+    h('h4', {}, 'כרטיסים שזוהו'),
+    refs.length ? h('div', { class: 'card-map stack tight' }, refs.map((ref) => {
+      const count = detected.find((d) => d.ref === ref)?.count;
+      mapSelects[ref] = h('select', { 'aria-label': `החשבון של כרטיס ${ref}` }, options([['', 'כמו למעלה'], ...banks.map((b) => [b.id, b.label])], src?.cardOverrides?.[ref] ?? ''));
+      return h('div', { class: 'row' }, h('b', { class: 'ltr' }, `••${ref}`), h('span', { class: 'muted small' }, count != null ? plural(count, 'תנועה אחת', 'תנועות') : ''), mapSelects[ref]);
+    })) : h('p', { class: 'muted small' }, 'אחרי האיסוף הראשון יופיעו כאן הכרטיסים, ואפשר יהיה לבחור לכל אחד מאיזה בנק הוא יורד.'),
+    h('details', {}, h('summary', {}, 'הגדרות מתקדמות'), field('טקסט לזיהוי שורת החיוב בבנק', chargeMatch, 'למשל: ישראכרט. בין כמה אפשרויות מפרידים בסימן |'))];
 
   const autoLogin = h('input', { type: 'checkbox', checked: true });
-  const firstLogin = src ? null : h('label', { class: 'check first-login' }, autoLogin,
-    h('span', {}, h('b', {}, 'פתח עכשיו חלון דפדפן להתחברות ראשונה (מומלץ)'), h('div', { class: 'muted small' }, 'תתחבר שם כרגיל, כולל קוד אימות אם הבנק מבקש (גם שיחה קולית). אחרי שנכנסת לחשבון, **לחץ "יציאה" באתר הבנק** (כדי לא להשאיר התחברות פתוחה) ואז סגור את החלון. המערכת תזכור את המכשיר ותתחבר לבד מעכשיו.')));
-  // אייקון: אם האייקון שהורד מהאתר שגוי אפשר להחליף בתמונה משלך (או לאפס, והתוכנה תנסה להוריד שוב)
-  const iconMsg = h('span', { class: 'small muted' });
-  const iconFile = h('input', { type: 'file', accept: 'image/png,image/x-icon,image/jpeg,image/gif', hidden: true });
-  iconFile.addEventListener('change', async () => {
-    const f = iconFile.files?.[0];
-    if (!f) return;
-    try {
-      const res = await fetch(`/api/logos/${encodeURIComponent(src.provider)}`, { method: 'PUT', headers: { 'X-Requested-With': 'cashwatch', 'Content-Type': 'application/octet-stream' }, body: await f.arrayBuffer() });
-      const j = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(j.error || 'שגיאה');
-      iconMsg.className = 'small ok'; iconMsg.textContent = '✅ האייקון הוחלף. הוא יוצג אחרי רענון הדף';
-    } catch (e) { iconMsg.className = 'small err'; iconMsg.textContent = `❌ ${e.message}`; }
-  });
-  const iconBox = src ? h('div', { class: 'row', style: 'gap:10px;align-items:center;flex-wrap:wrap' },
-    h('span', {}, 'אייקון:'), providerIcon(src.provider, src.label),
-    h('button', { class: 'btn small', type: 'button', onclick: () => iconFile.click() }, 'החלף אייקון…'),
-    h('button', { class: 'btn small ghost', type: 'button', onclick: async () => {
-      try { await api(`/api/logos/${encodeURIComponent(src.provider)}`, { method: 'DELETE' }); iconMsg.className = 'small ok'; iconMsg.textContent = '✅ אופס. התוכנה תנסה להוריד את האייקון מהאתר הרשמי'; } catch (e) { iconMsg.className = 'small err'; iconMsg.textContent = `❌ ${e.message}`; }
-    } }, 'איפוס'), iconFile, iconMsg) : null;
+  const firstLogin = src ? null : h('div', { class: 'note' },
+    check(autoLogin, h('b', {}, 'להתחבר עכשיו בחלון דפדפן (מומלץ)')),
+    h('ol', { class: 'small' },
+      h('li', {}, 'מתחברים כרגיל, כולל קוד אימות אם הבנק מבקש.'),
+      h('li', {}, 'אחרי הכניסה לחשבון לוחצים "יציאה" באתר הבנק, כדי לא להשאיר התחברות פתוחה.'),
+      h('li', {}, 'סוגרים את החלון. מעכשיו CashWatch מתחבר לבד.')));
+
   const save = h('button', { class: 'btn primary', type: 'submit' }, 'שמירה');
-  const form = h('form', { method: 'dialog' },
-    h('h3', {}, src ? `עריכת ${src.label}` : kind === 'bank' ? 'הוספת חשבון בנק' : 'הוספת כרטיס אשראי'),
-    h('div', { class: 'fields' }, field(kind === 'bank' ? 'בנק' : 'חברת אשראי', provSel), field('שם להצגה', label)),
-    h('h4', {}, 'פרטי התחברות לאתר'), credBox, note, h('h4', {}, 'הגדרות'), extra, iconBox, firstLogin, err,
-    h('div', { class: 'dlg-actions' }, h('span', { class: 'spacer' }), h('button', { class: 'btn', type: 'button', onclick: () => dlg.close() }, 'ביטול'), save));
+  const form = h('form', { method: 'dialog', class: 'stack' },
+    h('h2', { id: 'srcTitle' }, src ? `עריכת ${src.label}` : bank ? 'הוספת חשבון בנק' : 'הוספת כרטיס אשראי'),
+    h('div', { class: 'fields' }, field(bank ? 'בנק' : 'חברת אשראי', provSel), field('שם להצגה (לא חובה)', label)),
+    h('h4', {}, 'פרטי ההתחברות לאתר'), credBox, note, h('hr'), extra, src ? iconEditor(src) : null, firstLogin, fb.el,
+    actions(src ? btn('מחיקה', 'danger', () => removeSource(src, dlg), { fb }) : null, h('span', { class: 'spacer' }), h('button', { class: 'btn', type: 'button', onclick: () => dlg.close() }, 'ביטול'), save));
+  form.addEventListener('invalid', (e) => { const d = e.target.closest('details'); if (d) d.open = true; }, true);
+  form.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const filled = (o, get) => Object.fromEntries(Object.entries(o).map(([k, el]) => [k, get(el)]).filter(([, v]) => v));
+    const body = { label: label.value, credentials: filled(credInputs, (el) => el.value.trim()) };
+    if (!src) Object.assign(body, { kind, provider: provSel.value });
+    if (bank) Object.assign(body, { alertBelow: Number(alertBelow.value || 0), overdraftLimit: Number(overdraft.value || 0) });
+    else Object.assign(body, { fundingAccount: funding.value, billingDay: billingDay.value ? Number(billingDay.value) : null, chargeMatch: chargeMatch.value.trim() || null, cardOverrides: filled(mapSelects, (el) => el.value) });
+    const switched = account && account.value !== current;
+    if (switched) body.accountNumber = account.value;
+    fb.say('', '');
+    act(save, async () => {
+      if (switched && src.status?.lastSuccessAt && !await ask('לעבור לחשבון אחר?', 'היתרה והתנועות שנאספו עד עכשיו שייכות לחשבון הקודם, ולכן יימחקו מהמחשב. אחרי המעבר צריך ללחוץ "בדוק חיבור" כדי לאסוף את החשבון החדש.', 'מעבר', { danger: true })) return;
+      const saved = await send(src ? 'PUT' : 'POST', src ? `/api/settings/sources/${src.id}` : '/api/settings/sources', body);
+      jobView.delete(saved.id);
+      dlg.close();
+      toast('נשמר.');
+      await redraw('banks', 'cards');
+      if (!src && autoLogin.checked) startJob({ id: saved.id }, 'browser-login');
+    }, { say: (_k, text) => (dlg.isConnected ? fb.say('bad', text) : toast(text, 'bad')) });
+  });
   dlg.append(form);
   document.body.append(dlg);
   dlg.addEventListener('close', () => dlg.remove());
   drawCreds();
-
-  form.addEventListener('submit', async (ev) => {
-    ev.preventDefault();
-    const credentials = {};
-    for (const [k, el] of Object.entries(credInputs)) if (el.value.trim()) credentials[k] = el.value.trim();
-    const body = { label: label.value, credentials };
-    if (!src) { body.kind = kind; body.provider = provSel.value; }
-    if (kind === 'bank') { body.alertBelow = Number(alertBelow.value || 0); body.overdraftLimit = Number(overdraft.value || 0); }
-    else {
-      body.fundingAccount = funding.value;
-      body.billingDay = billingDay.value ? Number(billingDay.value) : null;
-      body.chargeMatch = chargeMatch.value.trim() || null;
-      body.cardOverrides = Object.fromEntries(Object.entries(mapSelects).filter(([, sel]) => sel.value).map(([k, sel]) => [k, sel.value]));
-    }
-    save.disabled = true;
-    try {
-      const saved = await api(src ? `/api/settings/sources/${src.id}` : '/api/settings/sources', { method: src ? 'PUT' : 'POST', body: JSON.stringify(body) });
-      dlg.close();
-      await reload();
-      if (!src && autoLogin.checked) startJob({ id: saved.id }, 'browser-login');
-    } catch (e) { err.textContent = e.message; err.hidden = false; save.disabled = false; }
-  });
   dlg.showModal();
+}
+
+async function removeSource(src, dlg) {
+  if (!await ask(`למחוק את "${src.label}"?`, 'כל הנתונים שנאספו ממנו ופרטי ההתחברות שלו יימחקו מהמחשב. אי אפשר לבטל את המחיקה.', 'מחיקה', { danger: true })) return;
+  const remove = (body) => send('DELETE', `/api/settings/sources/${src.id}`, body);
+  try { await remove({}); } catch (e) {
+    if (!e.body?.recurring) throw e;
+    if (!await ask('למחוק גם את ההוראות הקבועות?', `${e.message}\n\nבלי החשבון אין להן משמעות, והן יימחקו יחד איתו.`, 'מחיקת הכול', { danger: true })) return;
+    await remove({ withRecurring: true });
+  }
+  jobView.delete(src.id);
+  dlg.close();
+  toast('נמחק.');
+  await redraw('banks', 'cards');
+}
+
+/** אם האייקון שהורד מהאתר שגוי אפשר להחליף אותו בתמונה, או לאפס ולהוריד שוב */
+function iconEditor(src) {
+  const fb = feedback();
+  const preview = h('span', {}, providerIcon(src.provider, src.label));
+  const changed = (text) => { logosChanged(); fill(preview, providerIcon(src.provider, src.label)); fb.say('ok', text); };
+  const file = h('input', { type: 'file', accept: 'image/png,image/x-icon,image/jpeg,image/gif', hidden: true });
+  const path = `/api/logos/${encodeURIComponent(src.provider)}`;
+  const pick = h('button', { type: 'button', class: 'btn small', onclick: () => file.click() }, 'החלפה');
+  file.addEventListener('change', () => {
+    const f = file.files[0];
+    if (f) act(pick, async () => { await api(path, { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: f }); file.value = ''; changed('האייקון הוחלף.'); }, fb);
+  });
+  return h('div', { class: 'cluster' }, h('span', { class: 'small' }, 'אייקון'), preview, pick,
+    btn('איפוס', 'small ghost', async () => { await send('DELETE', path); changed('האייקון יורד שוב מהאתר הרשמי.'); }, { fb }), file, fb.el);
 }
 
 // ---------------------------------------------------------------- התראות
 function notificationsSection() {
   const n = S.notifications;
-  const channel = (title, subtitle, enabled, body, buildBody, type) => {
-    const en = h('input', { type: 'checkbox', checked: enabled });
-    const msg = h('span', { class: 'small' });
-    const collect = () => ({ [type]: { enabled: en.checked, ...buildBody() } });
-    const doSave = async () => { await api('/api/settings/notifications', { method: 'PUT', body: JSON.stringify(collect()) }); };
-    return h('div', { class: 'card chan' },
-      h('div', { class: 'row-between' }, h('div', { class: 'chan-title' }, avatar(title), h('div', {}, h('b', {}, title), h('div', { class: 'muted small' }, subtitle))), h('label', { class: 'switch' }, en, h('span', { class: 'slider' }), h('span', {}, 'פעיל'))),
-      body,
-      h('div', { class: 'dlg-actions' }, msg, h('span', { class: 'spacer' }),
-        h('button', { class: 'btn', onclick: async () => {
-          msg.className = 'small muted'; msg.textContent = 'שולח…';
-          try { await doSave(); const r = await api('/api/settings/notifications/test', { method: 'POST', body: JSON.stringify({ channel: type }) });
-            msg.className = r.ok ? 'small ok' : 'small err'; msg.textContent = r.ok ? '✅ נשלחה הודעת בדיקה. בדוק שהיא הגיעה' : `❌ ${r.error}`; } catch (e) { msg.className = 'small err'; msg.textContent = `❌ ${e.message}`; }
-        } }, 'שמור ושלח הודעת בדיקה'),
-        h('button', { class: 'btn', title: 'שולח התראה לדוגמה בנוסח של חריגה צפויה, בלי קשר למצב החשבון האמיתי', onclick: async () => {
-          msg.className = 'small muted'; msg.textContent = 'שולח…';
-          try { await doSave(); const r = await api('/api/settings/notifications/test', { method: 'POST', body: JSON.stringify({ channel: type, sample: 'overdraft' }) });
-            msg.className = r.ok ? 'small ok' : 'small err'; msg.textContent = r.ok ? '✅ נשלחה התראת חריגה לדוגמה' : `❌ ${r.error}`; } catch (e) { msg.className = 'small err'; msg.textContent = `❌ ${e.message}`; }
-        } }, 'שלח התראת חריגה לדוגמה'),
-        h('button', { class: 'btn primary', onclick: async () => {
-          try { await doSave(); msg.className = 'small ok'; msg.textContent = '✅ נשמר'; } catch (e) { msg.className = 'small err'; msg.textContent = `❌ ${e.message}`; }
-        } }, 'שמירה')));
+  /** מוחק מהמחשב את הפרטים של הערוץ. בלי זה אפשר רק לכבות אותו, והסיסמה נשארת שמורה */
+  const disconnect = (type, title) => async () => {
+    if (!await ask(`לנתק את ${title}?`, 'הערוץ יכובה, והפרטים השמורים שלו יימחקו מהמחשב.', 'ניתוק', { danger: true })) return;
+    await send('DELETE', `/api/settings/notifications/${type}`);
+    toast('הערוץ נותק.');
+    await redraw('alerts');
+  };
+  const channel = (type, title, subtitle, enabled, body, collect, stored) => {
+    const fb = feedback();
+    const on = h('input', { type: 'checkbox', checked: enabled, disabled: !S.editable, 'aria-label': `${title}: פעיל` });
+    const save = () => send('PUT', '/api/settings/notifications', { [type]: { enabled: on.checked, ...collect() } });
+    // המתג נשמר מיד. אם השמירה נכשלה הוא חוזר למצב הקודם, כדי שלא יציג משהו לא נכון
+    on.addEventListener('change', async () => {
+      on.disabled = true;
+      try { await save(); fb.say('ok', on.checked ? 'הערוץ פעיל.' : 'הערוץ כבוי.'); } catch (e) { on.checked = !on.checked; fb.say('bad', e.message); }
+      on.disabled = false;
+      on.focus();
+    });
+    const test = (sample, ok) => async () => {
+      fb.say('', 'שולח…');
+      await save();
+      const r = await send('POST', '/api/settings/notifications/test', { channel: type, ...(sample ? { sample } : {}) });
+      if (r.ok) fb.say('ok', ok); else fb.say('bad', r.error);
+    };
+    const buttons = actions(body ? btn('שמירה', 'primary', async () => { await save(); fb.say('ok', 'נשמר.'); }, { fb }) : null,
+        btn('שליחת בדיקה', '', test(null, 'נשלחה הודעת בדיקה. כדאי לוודא שהיא הגיעה.'), { fb }),
+        btn('דוגמה להתראת חריגה', 'ghost', test('overdraft', 'נשלחה התראת חריגה לדוגמה.'), { fb, title: 'נוסח של חריגה צפויה, בלי קשר למצב החשבון' }),
+        stored && S.editable ? btn('ניתוק', 'small ghost', disconnect(type, title), { fb }) : null);
+    return card(
+      h('div', { class: 'between' }, h('div', { class: 'acc-id' }, avatar(title), h('div', {}, h('h3', {}, title), h('p', { class: 'muted small' }, subtitle))), body ? null : buttons, switchBox(on, 'פעיל')),
+      body, body ? buttons : null, fb.el);
   };
 
-  // ----- התראה על המסך: בלי שום הגדרה
-  const desktop = channel('התראה על המסך', 'מומלץ · בלי שום הגדרה, חלון קטן ליד השעון', n.desktop.enabled,
-    h('p', { class: 'muted small' }, 'כל התראה חשובה מופיעה על המסך של המחשב, גם בלי לפתוח את התוכנה. עובדת כשהמחשב דלוק (וזה גם התנאי לכך שהתוכנה בכלל רצה).'),
-    () => ({}), 'desktop');
+  const desktop = channel('desktop', 'התראה על המסך', 'חלון קטן ליד השעון, בלי שום הגדרה', n.desktop.enabled, null, () => ({}));
 
-  // ----- מייל: כתובת + סיסמת אפליקציה בלבד; השאר מזוהה אוטומטית
+  // מייל: כתובת וסיסמת אפליקציה בלבד; השאר מזוהה לפי הדומיין
   const adv = n.email.advanced;
-  const eAddr = plainInput({ type: 'email', value: n.email.address, placeholder: 'you@gmail.com', name: 'cw-email' });
-  const ePass = secretInput(n.email.hasPassword ? '•••••• (השאר ריק כדי לא לשנות)' : 'סיסמת אפליקציה (לא הסיסמה הרגילה)');
-  const eHint = h('small', { class: 'muted' });
-  const eHost = inp({ value: adv.host, placeholder: 'smtp.example.com' });
-  const ePort = inp({ type: 'number', value: adv.port });
+  const eAddr = plainInput({ type: 'email', dir: 'ltr', value: n.email.address, placeholder: 'name@gmail.com', name: 'cw-email' });
+  const ePass = secretInput({ placeholder: n.email.hasPassword ? KEEP : null });
+  const eHint = h('p', { class: 'muted small', role: 'status' });
+  const eHost = inp({ dir: 'ltr', value: adv.host, placeholder: 'smtp.example.com' });
+  const ePort = inp({ type: 'number', min: 1, max: 65535, value: adv.port });
   const eSecure = h('input', { type: 'checkbox', checked: adv.secure });
-  const eFrom = inp({ value: adv.from });
-  const eTo = inp({ value: adv.to, placeholder: 'ברירת מחדל: אותה כתובת' });
+  const eFrom = inp({ dir: 'ltr', value: adv.from });
+  const eTo = inp({ dir: 'ltr', value: adv.to });
   let advTouched = false;
   [eHost, ePort, eSecure, eFrom, eTo].forEach((x) => x.addEventListener('input', () => { advTouched = true; }));
   const PRESETS = { 'gmail.com': 'Gmail', 'googlemail.com': 'Gmail', 'yahoo.com': 'Yahoo', 'icloud.com': 'iCloud', 'me.com': 'iCloud' };
   const showPreset = () => {
     const dom = eAddr.value.split('@')[1]?.toLowerCase();
-    eHint.textContent = !dom ? 'ההתראות יישלחו מהכתובת הזו אל עצמה.' : PRESETS[dom] ? `✓ זוהה ${PRESETS[dom]} – אין צורך בהגדרות נוספות.` : 'כתובת מסוג אחר: פתח "הגדרות מתקדמות" והכנס את שרת ה-SMTP של הספק שלך.';
+    eHint.textContent = !dom ? 'ההתראות נשלחות מהכתובת הזו אל עצמה.' : PRESETS[dom] ? `זוהה ${PRESETS[dom]}, אין צורך בהגדרות נוספות.` : 'לכתובת הזו צריך למלא שרת SMTP ב"הגדרות מתקדמות".';
   };
   eAddr.addEventListener('input', showPreset); showPreset();
-  const email = channel('מייל', 'כתובת וסיסמת אפליקציה, והשאר אוטומטי', n.email.enabled,
-    h('div', {},
-      h('div', { class: 'fields' }, field('כתובת המייל שלך', eAddr, null), field('סיסמת אפליקציה', ePass)), eHint,
-      h('details', {}, h('summary', {}, 'איך מקבלים סיסמת אפליקציה (ב-Gmail)?'),
-        h('ol', { class: 'muted small' },
-          h('li', {}, 'ודא שהאימות הדו-שלבי פעיל בחשבון Google שלך.'),
-          h('li', {}, 'היכנס לדף "סיסמאות אפליקציה": ', h('a', { href: 'https://myaccount.google.com/apppasswords', target: '_blank', rel: 'noopener noreferrer' }, 'myaccount.google.com/apppasswords')),
-          h('li', {}, 'תן שם (למשל CashWatch) ולחץ "יצירה". יוצג קוד בן 16 אותיות.'),
-          h('li', {}, 'העתק אותו לשדה למעלה. זו לא הסיסמה הרגילה שלך, ואפשר לבטל אותה בכל רגע.'))),
+  const email = channel('email', 'מייל', 'כתובת וסיסמת אפליקציה, והשאר מזוהה לבד', n.email.enabled,
+    h('div', { class: 'stack tight' },
+      h('div', { class: 'fields' }, field('כתובת המייל', eAddr), field('סיסמת אפליקציה', ePass, 'לא הסיסמה הרגילה של המייל')), eHint,
+      h('details', {}, h('summary', {}, 'איך מקבלים סיסמת אפליקציה ב-Gmail'),
+        h('ol', { class: 'small' },
+          h('li', {}, 'מוודאים שהאימות הדו-שלבי פעיל בחשבון Google.'),
+          h('li', {}, 'נכנסים לדף ', external('https://myaccount.google.com/apppasswords', 'סיסמאות לאפליקציות'), '.'),
+          h('li', {}, 'נותנים שם, למשל CashWatch, ומקבלים קוד בן 16 אותיות.'),
+          h('li', {}, 'מעתיקים אותו לשדה למעלה. אפשר לבטל אותו בכל רגע בחשבון Google.'))),
       h('details', {}, h('summary', {}, 'הגדרות מתקדמות'),
-        h('div', { class: 'fields' }, field('שרת SMTP', eHost), field('פורט', ePort), field('שולח', eFrom), field('נמענים (בפסיק)', eTo),
-          h('label', { class: 'check' }, eSecure, ' חיבור מאובטח ישיר (SSL, פורט 465)')))),
-    () => ({ address: eAddr.value.trim(), password: ePass.input.value || undefined, ...(advTouched ? { host: eHost.value.trim(), port: Number(ePort.value || 587), secure: eSecure.checked, from: eFrom.value.trim(), to: eTo.value.trim() } : {}) }), 'email');
+        h('div', { class: 'fields' }, field('שרת SMTP', eHost), field('פורט', ePort), field('שולח', eFrom), field('נמענים', eTo, 'כמה כתובות מפרידים בפסיק')),
+        check(eSecure, 'חיבור מאובטח ישיר (SSL, פורט 465)'))),
+    () => ({ address: eAddr.value.trim(), password: ePass.input.value || undefined, ...(advTouched ? { host: eHost.value.trim(), port: Number(ePort.value || 587), secure: eSecure.checked, from: eFrom.value.trim(), to: eTo.value.trim() } : {}) }), n.email.hasPassword || !!n.email.address);
 
-  // ----- וואטסאפ
-  const wKey = secretInput(n.whatsapp.hasKey ? '•••••• (השאר ריק כדי לא לשנות)' : 'pw_… מפתח Pingwa');
-  const whatsapp = channel('וואטסאפ (Pingwa)', 'עד 30 הודעות בחודש · הודעה אחת ביום לכל היותר', n.whatsapp.enabled,
-    h('div', {},
-      h('div', { style: 'margin:12px 0 4px' }, h('a', { class: 'btn primary', href: PINGWA_JOIN_URL, target: '_blank', rel: 'noopener noreferrer' }, 'התחברות ל-Pingwa ב-WhatsApp ↗'),
-        h('span', { class: 'muted small', style: 'margin-inline-start:10px' }, 'שלח join, קבל מפתח שמתחיל ב-pw_ והדבק אותו כאן.')),
-      h('div', { class: 'fields' }, field('מפתח API של Pingwa', wKey)),
-      h('details', {}, h('summary', {}, 'איך מחברים את Pingwa?'),
-        h('ol', { class: 'muted small' },
-          h('li', {}, 'פתח את Pingwa ב-WhatsApp ושלח הודעת join.'),
-          h('li', {}, 'העתק את המפתח שמתחיל ב-pw_ מהתשובה שקיבלת.'),
-          h('li', {}, 'הדבק את המפתח כאן, לחץ שמירה ואז הפעל את הערוץ.')),
-        h('p', { class: 'muted small' }, 'CashWatch חוסם שליחה אחרי הודעה אחת באותו יום ועד 30 הודעות בחודש; גם הודעת בדיקה נספרת במכסה.'))),
-    () => ({ apiKey: wKey.input.value || undefined }), 'whatsapp');
+  const wKey = secretInput({ placeholder: n.whatsapp.hasKey ? KEEP : 'pw_…' });
+  const whatsapp = channel('whatsapp', 'וואטסאפ (Pingwa)', 'הודעה אחת ביום לכל היותר, עד 30 בחודש', n.whatsapp.enabled,
+    h('div', { class: 'stack tight' },
+      h('div', { class: 'fields' }, field('מפתח API של Pingwa', wKey, 'גם הודעת בדיקה נספרת במכסה')),
+      h('details', { open: !n.whatsapp.hasKey }, h('summary', {}, 'איך מחברים את Pingwa'),
+        h('ol', { class: 'small' },
+          h('li', {}, 'פותחים את ', external(PINGWA_JOIN_URL, 'Pingwa ב-WhatsApp'), ' ושולחים join.'),
+          h('li', {}, 'מעתיקים מהתשובה את המפתח שמתחיל ב-', h('bdi', {}, 'pw_'), '.'),
+          h('li', {}, 'מדביקים אותו כאן, שומרים ומפעילים את המתג.')))),
+    () => ({ apiKey: wKey.input.value || undefined }), n.whatsapp.hasKey);
 
-  return h('section', {}, h('h3', {}, 'התראות'),
-    h('p', { class: 'muted small' }, 'כל הערוצים חינמיים, ואפשר להפעיל כמה ביחד. ההתראה על המסך לא דורשת שום הגדרה. אם ערוץ אחד נכשל, ההתראה עדיין תישלח בשאר.'),
-    h('div', { class: 'chan-list' }, desktop, email, whatsapp));
+  return section('alerts', 'כל הערוצים חינמיים ואפשר להפעיל כמה יחד. אם ערוץ אחד נכשל, ההתראה עדיין נשלחת באחרים.', null, desktop, duo(email, whatsapp));
 }
 
-async function refreshState() { S = await api('/api/settings'); }
-
 // ---------------------------------------------------------------- כללי
+function themeField() {
+  let theme = null;
+  try { theme = localStorage.getItem('theme'); } catch { /* אחסון חסום */ }
+  const sel = h('select', { onchange: () => {
+    const value = sel.value;
+    if (value) document.documentElement.dataset.theme = value; else delete document.documentElement.dataset.theme;
+    try { if (value) localStorage.setItem('theme', value); else localStorage.removeItem('theme'); } catch { toast('המראה השתנה, אבל הדפדפן לא מאפשר לזכור את הבחירה.', 'bad'); }
+  } }, options([['', 'לפי Windows'], ['light', 'בהיר'], ['dark', 'כהה']], theme ?? ''));
+  return field('מראה', sel, 'משתנה מיד, במחשב הזה בלבד');
+}
+
+function generalSection() {
+  const g = S.general;
+  const fb = feedback();
+  const times = inp({ dir: 'ltr', value: g.schedule.times.join(', '), placeholder: '07:00, 19:00' });
+  const mode = h('select', {}, options([['auto', 'פעם ביום (מומלץ)'], ['fixed', 'בשעות קבועות']], g.schedule.mode));
+  const timesField = field('שעות הבדיקה', times, 'עד 6 שעות, מופרדות בפסיק. אם המחשב כבוי, הבדיקה תרוץ כשיידלק');
+  const syncMode = () => { const fixed = mode.value === 'fixed'; timesField.hidden = !fixed; times.disabled = !fixed; times.required = fixed; };
+  mode.addEventListener('change', syncMode); syncMode();
+  const horizon = inp({ type: 'number', min: 7, max: 120, required: true, value: g.horizonDays });
+  const reminder = inp({ type: 'number', min: 1, max: 168, required: true, value: g.alerts.reminderHours });
+  const digest = h('select', {}, options([['daily', 'כל יום'], ['weekly', 'פעם בשבוע, ביום ראשון'], ['never', 'רק כשיש התראה']], g.alerts.okDigest));
+  const url = inp({ dir: 'ltr', maxlength: 200, value: g.publicUrl ?? '', placeholder: 'http://localhost:8080' });
+  const autoDetect = h('input', { type: 'checkbox', checked: g.autoDetect });
+  const hist = inp({ type: 'number', min: 60, max: 730, required: true, value: g.historyDays ?? 210 });
+  const save = h('button', { type: 'submit', class: 'btn primary', disabled: !S.editable }, 'שמירה');
+  return section('general', null, null, h('form', { class: 'card stack', onsubmit: (e) => {
+    e.preventDefault();
+    act(save, async () => {
+      await send('PUT', '/api/settings/general', {
+        schedule: { mode: mode.value, ...(mode.value === 'fixed' ? { times: times.value.split(/[,\s]+/).filter(Boolean) } : {}) }, horizonDays: Number(horizon.value),
+        alerts: { reminderHours: Number(reminder.value), okDigest: digest.value }, publicUrl: url.value.trim() || null, autoDetect: autoDetect.checked, historyDays: Number(hist.value) });
+      fb.say('ok', 'נשמר.');
+    }, fb);
+  } },
+    h('div', { class: 'fields' }, themeField(), field('מתי לבדוק', mode, 'הבדיקה רצה רק כשהמחשב דלוק ומחובר לאינטרנט'), timesField,
+      field('כמה ימים קדימה לחשב', horizon, 'בין 7 ל-120'),
+      field('סיכום קבוע גם כשהכול תקין', digest, 'יתרות והירידות הקרובות'),
+      field('תזכורת על התראה פתוחה, כל כמה שעות', reminder),
+      field('כמה ימי היסטוריה למשוך', hist, 'באיסוף הראשון וב"סרוק היסטוריה". רוב הבנקים מגבילים ל-12 עד 18 חודשים'),
+      field('כתובת לוח הבקרה בהודעות (לא חובה)', url)),
+    h('div', { class: 'between' }, switchBox(autoDetect, 'לזהות לבד הוצאות והכנסות קבועות מההיסטוריה'),
+      h('div', { class: 'cluster' }, g.dismissedPatterns ? btn(`החזרת הצעות שנדחו (${g.dismissedPatterns})`, '', async () => {
+        await send('DELETE', '/api/recurring/dismiss');
+        toast('ההצעות שנדחו יופיעו שוב בלוח הבקרה, גם אלה שנמחקו.');
+        await redraw('general');
+      }, { fb, title: 'הוצאות והכנסות שזוהו ובחרת להתעלם מהן או למחוק אותן' }) : null, save)), fb.el));
+}
+
 // ---------------------------------------------------------------- עדכונים
 function updatesSection() {
-  const box = h('section', { class: 'card' }, h('h3', {}, 'עדכונים'), h('p', { class: 'muted small' }, 'טוען…'));
+  const box = h('div', { class: 'card stack' }, h('p', { class: 'muted small' }, 'טוען…'));
+  const load = async () => {
+    try { render(await api('/api/update')); } catch (e) { fill(box, h('p', { class: 'msg bad' }, e.message), actions(btn('ניסיון חוזר', '', load))); }
+  };
   const render = (u) => {
     const info = u.info;
     const scraper = info?.scraper;
-    const msg = h('span', { class: 'small', hidden: true });
-    const say = (ok, t) => {
-      const text = t == null || String(t).trim().toLowerCase() === 'null' || String(t).trim().toLowerCase() === 'undefined' ? '' : String(t);
-      msg.hidden = !text;
-      msg.className = ok ? 'small ok' : 'small err';
-      msg.textContent = text;
+    const fb = feedback();
+    const auto = h('input', { type: 'checkbox', checked: u.autoCheck, disabled: !S.editable, onchange: async () => {
+      try { await send('PUT', '/api/update/settings', { autoCheck: auto.checked }); fb.say('ok', 'נשמר.'); } catch (e) { auto.checked = !auto.checked; fb.say('bad', e.message); }
+    } });
+    /** השרת נסגר באמצע העדכון, ולכן נתק הוא חלק מהתהליך: מחכים שיחזור */
+    const follow = async () => {
+      for (let down = 0; ;) {
+        try {
+          const v = await api('/api/update');
+          if (down || v.current !== u.current) return location.reload();
+          if (v.apply.state === 'error') throw Object.assign(new Error(v.apply.message || 'העדכון נכשל. אפשר לנסות שוב.'), { final: true });
+          fb.say('', v.apply.message || 'מתעדכן…');
+        } catch (e) {
+          if (e.final || !e.offline) throw e;
+          if (++down > 60) throw new Error('התוכנה לא נפתחה מחדש אחרי העדכון. אפשר לפתוח אותה מתפריט ההתחלה.');
+          fb.say('', 'מתקין. התוכנה תיפתח מחדש בעוד רגע…');
+        }
+        await sleep(2500);
+      }
     };
-    const check = h('button', { class: 'btn', onclick: async () => { say(true, 'בודק…'); try { render(await api('/api/update/check', { method: 'POST', body: '{}' })); } catch (e) { say(false, e.message); } } }, 'בדוק עכשיו');
-    const auto = h('input', { type: 'checkbox', checked: u.autoCheck, onchange: async (e) => { try { await api('/api/update/settings', { method: 'PUT', body: JSON.stringify({ autoCheck: e.target.checked }) }); } catch (er) { say(false, er.message); } } });
-    const poll = async () => {
-      try {
-        const v = await api('/api/update');
-        if (v.apply.state === 'error') return say(false, v.apply.message || 'העדכון נכשל');
-        say(true, v.apply.message || 'מתעדכן…');
-        if (v.apply.state === 'installed') return;
-        setTimeout(poll, 2500);
-      } catch { say(true, 'התוכנה מתעדכנת ותיפתח מחדש בעוד רגע…'); setTimeout(() => location.reload(), 25000); }
+    const install = async () => {
+      if (!await ask(`לעדכן לגרסה ${info.latest}?`, 'התוכנה תיסגר ותיפתח מחדש. ההגדרות, הנתונים והסיסמאות נשמרים.', 'עדכון')) return;
+      await send('POST', '/api/update/apply');
+      await follow();
     };
-    const install = h('button', { class: 'btn primary', onclick: async () => {
-      if (!confirm('לעדכן עכשיו? התוכנה תיסגר ותיפתח מחדש. ההגדרות, הנתונים והסיסמאות נשמרים.')) return;
-      try { await api('/api/update/apply', { method: 'POST', body: '{}' }); poll(); } catch (e) { say(false, e.message); }
-    } }, `עדכן ל-${info?.latest ?? ''}`);
-    box.replaceChildren(h('h3', {}, 'עדכונים'),
-      h('p', { class: 'small' }, `הגרסה שלך: ${u.current}`, info?.checkedAt ? h('span', { class: 'muted' }, ` · נבדק ${ago(info.checkedAt)}`) : null),
-      scraper?.available && scraper.latest === info?.scraperBundledVersion
-        ? h('p', { class: 'small ok' }, `✅ ספריית הגירוד ${scraper.latest} עברה בדיקות ונכללה בעדכון CashWatch ${info.latest}. לחיצה על "עדכן" תתקין את החבילה המלאה.`)
-        : scraper?.available
-          ? h('p', { class: 'small muted' }, `נמצאה ספריית גירוד חדשה (${scraper.latest}). GitHub בודק אותה אוטומטית; היא תופיע לעדכון כאן רק אחרי שהבדיקות יעברו.`)
-          : scraper?.error
-            ? h('p', { class: 'small muted' }, `בדיקת ספריית הגירוד לא הצליחה: ${scraper.error}`)
-            : scraper?.current ? h('p', { class: 'small muted' }, `ספריית הגירוד: ${scraper.current} · ${scraper.latest ? 'עדכנית' : 'לא נבדקה'}`) : null,
-      info?.available
-        ? h('div', { class: 'alert warn', style: 'flex-direction:column;align-items:flex-start' },
-            h('b', {}, `גרסה ${info.latest} זמינה`),
-            info.notes ? h('pre', { class: 'small', style: 'white-space:pre-wrap;max-height:160px;overflow:auto;margin:0' }, info.notes) : null,
-            u.canAutoInstall ? install : h('a', { class: 'btn primary', href: info.releaseUrl, target: '_blank', rel: 'noopener' }, 'הורד מדף ה-Release'),
-            u.canAutoInstall ? null : h('span', { class: 'small muted' }, 'עדכון אוטומטי זמין בהתקנה מקובץ ההתקנה של Windows. כאן – הורד והתקן ידנית (הנתונים נשמרים בתיקיית data).'))
-        : info && !info.error ? h('p', { class: 'small ok' }, '✅ אתה על הגרסה העדכנית') : null,
-      info?.error ? h('p', { class: 'small muted' }, `בדיקת העדכון לא הצליחה: ${info.error}`) : null,
-      h('div', { class: 'row', style: 'gap:10px;align-items:center;flex-wrap:wrap' }, check,
-        h('label', { class: 'check' }, auto, h('span', {}, 'בדוק גרסה חדשה אוטומטית פעם ביום (פנייה ל-GitHub בלבד, בלי שליחת נתונים אישיים)'))),
-      msg);
+    fill(box,
+      h('div', { class: 'between' }, h('div', { class: 'grow' }, h('h3', {}, `גרסה ${u.current}`), h('p', { class: 'muted small' }, info?.checkedAt ? `נבדק ${ago(info.checkedAt)}` : 'עוד לא נבדק אם יש גרסה חדשה')),
+        info && !info.available && !info.error ? tag('ok', 'הגרסה העדכנית') : null,
+        btn('בדוק עכשיו', '', async () => { fb.say('', 'בודק…'); render(await send('POST', '/api/update/check')); }, { fb })),
+      info?.available ? h('div', { class: 'note' }, h('b', {}, `גרסה ${info.latest} זמינה`),
+        info.notes ? h('pre', { class: 'scroll', tabindex: 0, dir: 'auto' }, info.notes) : null,
+        u.canAutoInstall ? null : h('p', { class: 'small' }, 'עדכון אוטומטי עובד רק בהתקנה מקובץ ההתקנה של Windows. כאן מורידים ומתקינים ידנית, והנתונים בתיקיית data נשמרים.'),
+        actions(u.canAutoInstall ? btn('עדכון עכשיו', 'primary', install, { fb }) : external(info.releaseUrl, 'לדף ההורדה', 'btn primary'))) : null,
+      info?.error ? h('p', { class: 'msg bad' }, `בדיקת העדכון לא הצליחה: ${info.error}`) : null,
+      scraper ? h('p', { class: 'small muted' }, scraper.available && scraper.latest === info.scraperBundledVersion ? `העדכון כולל את רכיב האיסוף ${scraper.latest}, אחרי שעבר בדיקות.`
+        : scraper.available ? `יצאה גרסה חדשה של רכיב האיסוף (${scraper.latest}). היא תופיע כאן כעדכון אחרי שתעבור בדיקות.`
+          : scraper.error ? `בדיקת רכיב האיסוף לא הצליחה: ${scraper.error}` : scraper.current ? `רכיב האיסוף: ${scraper.current}` : '') : null,
+      check(auto, 'לבדוק לבד פעם ביום. הבדיקה פונה ל-GitHub בלבד, בלי נתונים אישיים.'), fb.el);
   };
-  api('/api/update').then(render).catch(() => {});
-  return box;
+  load();
+  return section('updates', null, null, box);
 }
 
 // ---------------------------------------------------------------- אבטחה
 function securitySection() {
   const sec = S.security;
-  const msg = h('span', { class: 'small' });
-  const say = (ok, t) => { msg.className = ok ? 'small ok' : 'small err'; msg.textContent = t; };
-  const p1 = h('input', { type: 'password', autocomplete: 'new-password', placeholder: 'סיסמת נעילה (לפחות 8 תווים)' });
-  const p2 = h('input', { type: 'password', autocomplete: 'new-password', placeholder: 'הקלד שוב' });
-  const enable = h('button', { class: 'btn primary', onclick: async () => {
-    if (p1.value !== p2.value) return say(false, 'הסיסמאות לא זהות');
-    if (!confirm('לאחר ההפעלה, אחרי כל הפעלת מחשב תצטרך להזין את הסיסמה פעם אחת בדשבורד, ועד אז לא יתבצעו בדיקות. אם תשכח אותה – פרטי ההתחברות לא ישוחזרו ותצטרך להזין אותם מחדש. להפעיל?')) return;
-    try { await api('/api/settings/security/passphrase', { method: 'POST', body: JSON.stringify({ passphrase: p1.value }) }); await reload(); } catch (e) { say(false, e.message); }
-  } }, 'הפעל נעילה בסיסמה');
-  const cur = h('input', { type: 'password', autocomplete: 'current-password', placeholder: 'הסיסמה הנוכחית' });
-  const disable = h('button', { class: 'btn danger', onclick: async () => {
-    try { await api('/api/settings/security/passphrase', { method: 'DELETE', body: JSON.stringify({ passphrase: cur.value }) }); await reload(); } catch (e) { say(false, e.message); }
-  } }, 'בטל נעילה בסיסמה');
-  return h('section', { class: 'card' },
-    h('h3', {}, 'אבטחה: מה קורה אם המחשב אבד'),
-    h('p', { class: 'muted small' }, sec.platform === 'win32'
-      ? 'ברירת המחדל: פרטי ההתחברות מוצפנים והמפתח קשור למשתמש ה-Windows שלך (לא ניתן לפענוח במחשב אחר). מי שנכנס ל-Windows שלך יכול להפעיל את התוכנה. מומלץ גם סיסמת Windows חזקה והצפנת דיסק (BitLocker).'
-      : 'פרטי ההתחברות מוצפנים והמפתח נשמר בקובץ מוגן בהרשאות במחשב. מומלץ להצפין את הדיסק.'),
-    sec.passphrase
-      ? h('div', {}, h('p', { class: 'small ok' }, '🔒 נעילה בסיסמה פעילה: המפתח לא נשמר במחשב בכלל. מי שמוצא את המחשב לא יכול לקרוא את פרטי ההתחברות.'),
-          h('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap' }, cur, disable))
-      : h('div', {}, h('p', { class: 'small' }, 'נעילה בסיסמה (אופציונלי, אבטחה מקסימלית): המפתח עטוף בסיסמה ששמורה רק אצלך. אחרי כל הפעלת מחשב תזין אותה פעם אחת.'),
-          h('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap' }, p1, p2, enable)),
-    msg);
+  const fb = feedback();
+  const p1 = secretInput({ minlength: sec.minPassphrase, required: true });
+  const p2 = secretInput({ required: true });
+  const cur = secretInput({ autocomplete: 'current-password', required: true });
+  const submit = h('button', { type: 'submit', class: `btn ${sec.passphrase ? 'danger' : 'primary'}`, disabled: !S.editable }, sec.passphrase ? 'ביטול הנעילה' : 'הפעלת נעילה');
+  const enable = async () => {
+    if (p1.input.value !== p2.input.value) throw new Error('הסיסמאות לא זהות.');
+    if (!await ask('להפעיל נעילה בסיסמה?', 'אחרי כל הפעלה של המחשב צריך להזין את הסיסמה פעם אחת. עד אז לא יהיו בדיקות ולא יוצגו נתונים.\n\nאי אפשר לשחזר סיסמה שנשכחה: פרטי ההתחברות, ההיסטוריה וההוראות הקבועות יאבדו.', 'הפעלה')) return;
+    await send('POST', '/api/settings/security/passphrase', { passphrase: p1.input.value });
+    toast('הנעילה פעילה.');
+    await redraw('security', 'backup');
+  };
+  const disable = async () => {
+    await send('DELETE', '/api/settings/security/passphrase', { passphrase: cur.input.value });
+    toast('הנעילה בוטלה.');
+    await redraw('security', 'backup');
+  };
+  return section('security', sec.platform === 'win32'
+    ? 'הנתונים מוצפנים, והמפתח קשור למשתמש ה-Windows שלך. במחשב אחר אי אפשר לפענח אותם. מומלץ גם לקבוע סיסמה ל-Windows ולהצפין את הדיסק (BitLocker).'
+    : 'הנתונים מוצפנים, והמפתח נשמר בקובץ מוגן במחשב. מומלץ גם להצפין את הדיסק.', null,
+    sec.warnings.map((w) => h('div', { class: 'note warn small' }, w)),
+    h('form', { class: 'card stack', onsubmit: (e) => { e.preventDefault(); fb.say('', ''); act(submit, sec.passphrase ? disable : enable, fb); } },
+      h('div', { class: 'between' }, h('h3', {}, 'נעילה בסיסמה'), tag(sec.passphrase ? 'ok' : '', sec.passphrase ? 'פעילה' : 'כבויה')),
+      h('p', { class: 'small' }, sec.passphrase ? 'המפתח לא נשמר במחשב. מי שמוצא את המחשב לא יכול לקרוא את הנתונים.' : 'לאבטחה חזקה יותר: גם מי שנכנס ל-Windows שלך לא יוכל לפתוח את הנתונים. מזינים את הסיסמה פעם אחת אחרי כל הפעלה של המחשב.'),
+      h('div', { class: 'fields' }, sec.passphrase ? field('הסיסמה הנוכחית', cur) : [field('סיסמת נעילה', p1, `לפחות ${sec.minPassphrase} תווים`), field('אותה סיסמה שוב', p2)]),
+      actions(submit), fb.el));
+}
+
+// ---------------------------------------------------------------- גיבוי ושחזור
+const MAX_BACKUP_BYTES = 20 * 1024 * 1024;
+const backupText = (x) => [
+  plural(x.sources, 'מקור אחד', 'מקורות'),
+  !x.txns ? 'אין תנועות' : `${plural(x.txns, 'תנועה אחת', 'תנועות')} (${x.from === x.to ? dmy(x.from) : `${dmy(x.from)} עד ${dmy(x.to)}`})`,
+  plural(x.recurring, 'הוראה קבועה אחת', 'הוראות קבועות'),
+].join(', ');
+
+function backupSection() {
+  if (!S.editable) return null;
+  const min = S.security.minPassphrase;
+  const p1 = secretInput({ minlength: min, required: true });
+  const p2 = secretInput({ required: true });
+  const lock = S.security.passphrase ? secretInput({ autocomplete: 'current-password', required: true }) : null;
+  const file = h('input', { type: 'file', accept: '.enc', required: true });
+  const pass = secretInput({ required: true });
+  const autoBox = h('div', { class: 'stack tight' });
+  const outSay = feedback(), inSay = feedback(), autoSay = feedback();
+
+  const exportBackup = async (skipUnreadable = false) => {
+    if (p1.input.value !== p2.input.value) throw new Error('הסיסמאות לא זהות.');
+    outSay.say('', 'מכין את הגיבוי…');
+    let r;
+    try { r = await send('POST', '/api/backup/export', { passphrase: p1.input.value, skipUnreadable, lockPassphrase: lock?.input.value }); }
+    catch (e) {
+      if (!e.body?.unreadable || skipUnreadable) throw e;
+      if (await ask('לשמור גיבוי חלקי?', `${e.message}\n\nהגיבוי יישמר בלי הרשומות האלה.`, 'שמירה חלקית')) return exportBackup(true);
+      throw e;
+    }
+    const saved = await saveFile(r.fileName, r.content, { type: 'application/octet-stream', ext: '.enc', text: 'קובץ גיבוי מוצפן' });
+    if (!saved) return outSay.say('', 'השמירה בוטלה.');
+    for (const x of [p1, p2, lock]) if (x) x.input.value = '';
+    outSay.say('ok', saved);
+  };
+  const restore = async (body, fb) => {
+    fb.say('', 'קורא את הגיבוי…');
+    const i = await send('POST', '/api/backup/inspect', body);
+    const ok = await ask('להחליף את כל הנתונים בנתוני הגיבוי?', [
+      `בגיבוי מ-${dmy(i.exportDate.slice(0, 10))}: ${backupText(i.file)}.`,
+      `עכשיו בתוכנה: ${backupText(i.current)}.`,
+      'החשבונות, פרטי ההתחברות, התנועות, ההוראות הקבועות וההגדרות יוחלפו. אי אפשר לבטל את הפעולה.',
+      ...(i.losesNewer ? ['בתוכנה יש תנועות מאוחרות יותר מאלה שבגיבוי, והן יימחקו.'] : []),
+    ].join('\n\n'), 'שחזור', { danger: true });
+    if (!ok) return fb.say('', 'השחזור בוטל. הנתונים לא השתנו.');
+    fb.say('', 'משחזר…');
+    const r = await send('POST', '/api/backup/restore', body);
+    jobView.clear();
+    toast(`השחזור הושלם: ${backupText(r)}.`);
+    await reload();
+  };
+  const restoreFile = async () => {
+    const f = file.files[0];
+    if (f.size > MAX_BACKUP_BYTES) throw new Error('הקובץ גדול מדי ואינו נראה כמו קובץ גיבוי של CashWatch.');
+    let content;
+    try { content = await f.text(); } catch (e) { throw new Error('קריאת הקובץ נכשלה. ודא שהוא עדיין קיים ונסה שוב.', { cause: e }); }
+    await restore({ content, passphrase: pass.input.value }, inSay);
+  };
+  const form = (title, text, fields, label, cls, run, fb) => {
+    const submit = h('button', { type: 'submit', class: `btn ${cls}` }, label);
+    return h('form', { class: 'card stack', onsubmit: (e) => { e.preventDefault(); act(submit, run, fb); } },
+      h('div', { class: 'stack tight' }, h('h3', {}, title), h('p', { class: 'muted small' }, text)), h('div', { class: 'fields' }, fields), actions(submit), fb.el);
+  };
+
+  const loadAuto = async () => {
+    try {
+      const { auto } = await api('/api/backup/auto');
+      fill(autoBox, h('h3', {}, 'גיבוי אוטומטי'), h('p', { class: 'small muted' }, auto
+        ? `נשמר במחשב הזה ${ago(auto.exportDate)}: ${backupText(auto)}. הוא מגן מתקלה בנתונים, אבל לא מאובדן המחשב.`
+        : 'פעם ביום נשמר גם גיבוי מוצפן במחשב הזה. עדיין לא נוצר גיבוי כזה.'),
+      auto ? actions(btn('שחזור מהגיבוי האוטומטי', '', () => restore({}, autoSay), { fb: autoSay })) : null, autoSay.el);
+    } catch (e) { fill(autoBox, h('h3', {}, 'גיבוי אוטומטי'), h('p', { class: 'msg bad' }, e.message), actions(btn('ניסיון חוזר', 'small', loadAuto))); }
+  };
+  loadAuto();
+
+  return section('backup', 'קובץ אחד מוצפן עם כל הנתונים, כולל פרטי ההתחברות לבנקים. כדאי לשמור אותו מחוץ למחשב.', null, duo(
+    form('שמירת קובץ גיבוי', 'בלי הסיסמה אי אפשר לפתוח את הקובץ, וגם אי אפשר לשחזר אותה.',
+      [field('סיסמה לקובץ', p1, `לפחות ${min} תווים`), field('אותה סיסמה שוב', p2), lock ? field('סיסמת הנעילה של CashWatch', lock, 'כי הקובץ מכיל את סיסמאות הבנק') : null],
+      'שמירת גיבוי', 'primary', () => exportBackup(), outSay),
+    form('שחזור מקובץ', 'השחזור מחליף את כל הנתונים. לפני ההחלפה יוצג מה יש בגיבוי ומה יש עכשיו. במחשב חדש הבנק עשוי לבקש אימות, וכדאי להפסיק להשתמש ב-CashWatch במחשב הישן.',
+      [field('קובץ הגיבוי', file), field('סיסמת הקובץ', pass)], 'שחזור מהקובץ', '', restoreFile, inSay)),
+    card(autoBox));
 }
 
 // ---------------------------------------------------------------- API ואינטגרציות
 function apiSection() {
   const a = S.api;
   const base = `http://127.0.0.1:${a.port}`;
-  const tokenBox = h('div', { hidden: true, class: 'alert warn', style: 'flex-direction:column;align-items:flex-start;gap:6px' });
-  const tokenState = h('span', { class: 'small muted' }, a.hasToken ? 'יש טוקן פעיל (הערך עצמו לא נשמר, רק גיבוב שלו).' : 'ה-API כבוי עד שתיצור טוקן.');
-  const msg = h('span', { class: 'small' });
-  const say = (ok, t) => { msg.className = ok ? 'small ok' : 'small err'; msg.textContent = t; };
-
-  const create = h('button', { class: 'btn', onclick: async () => {
-    if (a.hasToken && !confirm('יצירת טוקן חדש מבטלת את הקודם. להמשיך?')) return;
-    try {
-      const r = await api('/api/settings/api/token', { method: 'POST', body: '{}' });
-      const box = h('input', { readonly: true, value: r.token, style: 'width:100%;direction:ltr', onfocus: (e) => e.target.select() });
-      tokenBox.replaceChildren(h('b', {}, 'הטוקן שלך – מוצג פעם אחת בלבד. העתק ושמור אותו במקום בטוח:'), box,
-        h('button', { class: 'btn small', onclick: async () => { try { await navigator.clipboard.writeText(r.token); say(true, '✅ הועתק'); } catch { box.select(); say(false, 'סמן והעתק ידנית (Ctrl+C)'); } } }, 'העתק'),
-        h('small', {}, 'הטוקן נותן גישת קריאה לכל הנתונים הפיננסיים שלך. אל תשתף אותו.'));
-      tokenBox.hidden = false; a.hasToken = true; tokenState.textContent = 'יש טוקן פעיל.';
-    } catch (e) { say(false, e.message); }
-  } }, a.hasToken ? 'צור טוקן חדש' : 'צור טוקן והפעל API');
-  const revoke = h('button', { class: 'btn danger', onclick: async () => {
-    if (!confirm('לבטל את הטוקן? כל מי שמשתמש בו יאבד גישה.')) return;
-    try { await api('/api/settings/api/token', { method: 'DELETE' }); tokenBox.hidden = true; a.hasToken = false; tokenState.textContent = 'ה-API כבוי עד שתיצור טוקן.'; say(true, '✅ בוטל'); } catch (e) { say(false, e.message); }
-  } }, 'בטל טוקן');
-
-  const url = inp({ value: a.webhookUrl, placeholder: 'https://example.com/hooks/cashwatch', style: 'direction:ltr' });
-  const secret = secretInput(a.hasWebhookSecret ? '•••••• (השאר ריק כדי לא לשנות)' : 'סוד לחתימה (אופציונלי)');
-  const headless = h('input', { type: 'checkbox', checked: a.headless });
-  const saveHook = async () => {
-    const body = { webhookUrl: url.value.trim(), headless: headless.checked };
-    if (secret.input.value) body.webhookSecret = secret.input.value;
-    const r = await api('/api/settings/api', { method: 'PUT', body: JSON.stringify(body) });
-    a.webhookUrl = body.webhookUrl;
-    return r;
+  const tokenSay = feedback(), hookSay = feedback();
+  const tokenBox = h('div', { hidden: true, class: 'note warn' });
+  const state = tag('', '');
+  const create = btn('', '', async () => {
+    if (a.hasToken && !await ask('ליצור טוקן חדש?', 'הטוקן הקודם יפסיק לעבוד.', 'יצירה')) return;
+    const { token } = await send('POST', '/api/settings/api/token');
+    const box = inp({ readonly: true, value: token, class: 'code', 'aria-label': 'הטוקן', onfocus: (e) => e.target.select() });
+    fill(tokenBox, h('b', {}, 'הטוקן מוצג פעם אחת בלבד. כדאי להעתיק אותו עכשיו למקום בטוח.'), box, h('p', { class: 'small' }, 'הוא נותן גישת קריאה לכל הנתונים הפיננסיים שלך. לא לשתף.'),
+      actions(btn('העתקה', '', () => copy(token, tokenSay, box))));
+    tokenBox.hidden = false;
+    tokenSay.say('', '');
+    a.hasToken = true; sync();
+  }, { fb: tokenSay });
+  const revoke = btn('ביטול הטוקן', 'danger', async () => {
+    if (!await ask('לבטל את הטוקן?', 'כל מה שמשתמש בו יאבד גישה.', 'ביטול הטוקן', { danger: true })) return;
+    await send('DELETE', '/api/settings/api/token');
+    tokenBox.hidden = true;
+    a.hasToken = false; sync();
+    tokenSay.say('ok', 'הטוקן בוטל.');
+  }, { fb: tokenSay });
+  const sync = () => {
+    create.textContent = a.hasToken ? 'יצירת טוקן חדש' : 'יצירת טוקן והפעלה';
+    revoke.hidden = !a.hasToken;
+    state.className = `tag ${a.hasToken ? 'ok' : ''}`;
+    state.textContent = a.hasToken ? 'פעיל' : 'כבוי';
   };
+  sync();
+
+  const url = inp({ type: 'url', dir: 'ltr', maxlength: 500, value: a.webhookUrl, placeholder: 'https://example.com/hooks/cashwatch' });
+  const secret = secretInput({ maxlength: 200, placeholder: a.hasWebhookSecret ? KEEP : null });
+  const ping = inp({ type: 'url', dir: 'ltr', maxlength: 500, value: a.healthcheckUrl, placeholder: 'https://hc-ping.com/…' });
+  const headless = h('input', { type: 'checkbox', checked: a.headless });
+  const allowLan = h('input', { type: 'checkbox', checked: a.allowLan });
+  const hosts = inp({ dir: 'ltr', value: a.allowedHosts.join(', '), placeholder: 'mypc.local' });
+  const saveHook = () => send('PUT', '/api/settings/api', { webhookUrl: url.value.trim(), healthcheckUrl: ping.value.trim(), headless: headless.checked, allowLan: allowLan.checked,
+    allowedHosts: hosts.value.split(/[,\s]+/).filter(Boolean), ...(secret.input.value ? { webhookSecret: secret.input.value } : {}) });
+  const save = h('button', { type: 'submit', class: 'btn primary', disabled: !S.editable }, 'שמירה');
   const mcpCfg = JSON.stringify({ mcpServers: { cashwatch: { command: 'node', args: ['node_modules/tsx/dist/cli.mjs', 'src/cli.ts', 'mcp'], cwd: '<תיקיית CashWatch>', env: { CASHWATCH_URL: base, CASHWATCH_TOKEN: '<הטוקן>' } } } }, null, 2);
 
-  return h('section', { class: 'card' },
-    h('h3', {}, 'API ואינטגרציות (למתקדמים)'),
-    h('p', { class: 'muted small' }, 'אם אתה רוצה את הנתונים בכלי אחר (Excel, Home Assistant, סקריפט, סוכן AI) – בלי הדשבורד. הכול נשאר במחשב שלך ומוגן בטוקן.'),
-    h('h4', {}, 'API לקריאה'),
-    h('div', { class: 'small', style: 'direction:ltr;text-align:left' }, `${base}/api/v1/accounts · /transactions · /forecast · /recurring · /alerts · /status`),
-    h('div', { class: 'row', style: 'gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0' }, create, a.hasToken ? revoke : null, tokenState), tokenBox,
-    h('h4', {}, 'Webhook (שליחת תנועות חדשות החוצה)'),
-    h('div', { class: 'fields' }, field('כתובת ה-Webhook', url, 'נשלחת הודעה אחרי כל איסוף: תנועות חדשות וסיכום ריצה'), field('סוד חתימה', secret, 'החתימה בכותרת X-CashWatch-Signature (HMAC-SHA256)')),
-    h('div', { class: 'row', style: 'gap:10px;margin:8px 0' },
-      h('button', { class: 'btn', onclick: async () => { try { await saveHook(); say(true, '✅ נשמר'); } catch (e) { say(false, e.message); } } }, 'שמירה'),
-      h('button', { class: 'btn', onclick: async () => { try { await saveHook(); const r = await api('/api/settings/api/webhook-test', { method: 'POST', body: '{}' }); say(r.ok, r.ok ? '✅ אירוע הבדיקה נשלח' : `❌ ${r.error}`); } catch (e) { say(false, e.message); } } }, 'שלח אירוע בדיקה')),
-    h('label', { class: 'check' }, headless, h('span', {}, 'מצב בלי דשבורד (רק API). נכנס לתוקף אחרי הפעלה מחדש של התוכנה.')),
-    h('details', {}, h('summary', {}, 'חיבור לסוכני AI (MCP)'),
-      h('p', { class: 'small muted' }, 'הדבק בהגדרות של לקוח MCP (למשל Claude Desktop). דורש טוקן פעיל. המידע שחוזר הוא הנתונים הפיננסיים הפרטיים שלך.'),
-      h('textarea', { readonly: true, rows: 12, style: 'width:100%;direction:ltr;font-family:monospace;font-size:12px' }, mcpCfg)),
-    msg);
+  const mcpBox = h('textarea', { readonly: true, rows: 14, class: 'code', 'aria-label': 'הגדרות MCP להעתקה' }, mcpCfg), mcpSay = feedback();
+
+  return section('api', 'למתקדמים: העברת הנתונים לכלי אחר, כמו Excel, Home Assistant או סקריפט. הכול נשאר במחשב ומוגן בטוקן.', null,
+    card(h('div', { class: 'between' }, h('h3', {}, 'API לקריאה'), state),
+      h('div', { class: 'code' }, `${base}/api/v1/`, h('br'), 'accounts · transactions · forecast · recurring · alerts · status'),
+      tokenBox, S.editable ? actions(create, revoke) : null, tokenSay.el,
+      h('details', {}, h('summary', {}, 'חיבור לסוכני AI (MCP)'),
+        h('p', { class: 'small muted' }, 'מדביקים בהגדרות של לקוח MCP, למשל Claude Desktop. צריך טוקן פעיל. הסוכן יוכל לקרוא את הנתונים הפיננסיים שלך.'),
+        mcpBox, actions(btn('העתקה', 'small', () => copy(mcpCfg, mcpSay, mcpBox))), mcpSay.el)),
+    h('form', { class: 'card stack', onsubmit: (e) => { e.preventDefault(); act(save, async () => { await saveHook(); hookSay.say('ok', 'נשמר.'); }, hookSay); } },
+      h('div', { class: 'stack tight' }, h('h3', {}, 'שליחת תנועות החוצה (Webhook)'), h('p', { class: 'muted small' }, 'אחרי כל איסוף נשלחים התנועות החדשות וסיכום הריצה.')),
+      h('div', { class: 'fields' },
+        field('כתובת היעד', url, 'כתובת באינטרנט חייבת להתחיל ב-https'),
+        field('סוד לחתימה (לא חובה)', secret, 'החתימה נשלחת בכותרת X-CashWatch-Signature'),
+        field('שמות מחשב מורשים (לא חובה)', hosts, 'שמות שדרכם פונים ל-CashWatch, מופרדים בפסיק. localhost וכתובות IP מורשים תמיד'),
+        field('כתובת ניטור (לא חובה)', ping, 'שירות כמו healthchecks.io שולח מייל אם CashWatch הפסיק לרוץ. לא נשלחים אליו נתונים')),
+      check(allowLan, 'לאפשר יעד ברשת הביתית, למשל Home Assistant'),
+      check(headless, 'לעבוד בלי לוח בקרה, רק עם API. נכנס לתוקף אחרי הפעלה מחדש.'),
+      actions(save, a.hasWebhookSecret && S.editable ? btn('מחיקת הסוד', 'ghost', async () => { await send('PUT', '/api/settings/api', { webhookSecret: null }); toast('הסוד נמחק. ההודעות יישלחו בלי חתימה.'); await redraw('api'); }, { fb: hookSay }) : null, btn('שליחת אירוע בדיקה', '', async () => {
+        hookSay.say('', 'שולח…');
+        await saveHook();
+        const r = await send('POST', '/api/settings/api/webhook-test');
+        if (r.ok) hookSay.say('ok', 'אירוע הבדיקה נשלח.'); else hookSay.say('bad', r.error);
+      }, { fb: hookSay })), hookSay.el));
 }
 
-function generalSection() {
-  const g = S.general;
-  const times = inp({ value: g.schedule.times.join(', '), placeholder: '07:00, 19:00' });
-  const mode = h('select', {}, [['auto', 'פעם ביום, ברגע שהמחשב דלוק (מומלץ)'], ['fixed', 'בשעות קבועות']].map(([v, t]) => h('option', { value: v, selected: g.schedule.mode === v }, t)));
-  const timesField = field('שעות הבדיקה', times, 'HH:MM, מופרדות בפסיק. אם המחשב כבוי בשעה הזו – הבדיקה תרוץ ברגע שיידלק.');
-  const syncMode = () => { timesField.hidden = mode.value !== 'fixed'; };
-  mode.addEventListener('change', syncMode); syncMode();
-  const horizon = inp({ type: 'number', min: 7, max: 120, value: g.horizonDays });
-  const reminder = inp({ type: 'number', min: 1, max: 168, value: g.alerts.reminderHours });
-  const digest = h('select', {}, [['daily', 'כל יום'], ['weekly', 'פעם בשבוע (ביום ראשון)'], ['never', 'רק כשיש התראה']].map(([v, t]) => h('option', { value: v, selected: g.alerts.okDigest === v }, t)));
-  const url = inp({ value: g.publicUrl ?? '', placeholder: 'http://localhost:8080' });
-  const autoDetect = h('input', { type: 'checkbox', checked: g.autoDetect });
-  const hist = inp({ type: 'number', min: 60, max: 730, value: g.historyDays ?? 210 });
-  const msg = h('span', { class: 'small' });
-  return h('section', {}, h('h3', {}, 'כללי'),
-    h('div', { class: 'card' },
-      h('div', { class: 'fields' },
-        field('מתי לבדוק', mode, 'אין צורך להדליק את המחשב בשעה מסוימת: המערכת תבדוק פעם ביום ברגע שהיא מזהה שהמחשב פעיל ומחובר לאינטרנט.'),
-        timesField,
-        field('כמה ימים קדימה לחשב', horizon),
-        field('תזכורת חוזרת על התראה פתוחה (שעות)', reminder),
-        field('עדכון קבוע גם כשהכול תקין', digest, 'סיכום יתרות והירידות הקרובות, כדי לדעת שהמערכת חיה'),
-        field('כמה ימי היסטוריה למשוך בסריקה היסטורית', hist, 'חד-פעמי לכל מקור, וגם בלחיצה על "סרוק היסטוריה". בנקים מגבילים בדרך כלל ל-12–18 חודשים. ככל שיותר – האיסוף הראשון ארוך יותר'),
-        field('כתובת הדשבורד בהודעות (אופציונלי)', url),
-        h('label', { class: 'switch wide' }, autoDetect, h('span', { class: 'slider' }), h('span', {}, 'זיהוי אוטומטי של הוצאות והכנסות קבועות מההיסטוריה'))),
-      h('div', { class: 'dlg-actions' }, msg, h('span', { class: 'spacer' }),
-        h('button', { class: 'btn primary', onclick: async () => {
-          try {
-            await api('/api/settings/general', { method: 'PUT', body: JSON.stringify({
-              schedule: { mode: mode.value, ...(mode.value === 'fixed' ? { times: times.value.split(/[,\s]+/).filter(Boolean) } : {}) }, horizonDays: Number(horizon.value),
-              alerts: { reminderHours: Number(reminder.value), okDigest: digest.value }, publicUrl: url.value.trim() || null, autoDetect: autoDetect.checked, historyDays: Number(hist.value || 210) }) });
-            msg.className = 'small ok'; msg.textContent = '✅ נשמר';
-          } catch (e) { msg.className = 'small err'; msg.textContent = `❌ ${e.message}`; }
-        } }, 'שמירה'))));
+// ---------------------------------------------------------------- יומן
+function logSection() {
+  const fb = feedback();
+  const box = h('pre', { class: 'code log', tabindex: 0, 'aria-label': 'יומן הפעילות', hidden: true });
+  let lines = [];
+  const load = async () => { ({ lines } = await api('/api/log')); };
+  const show = btn('הצגה', '', async () => {
+    await load();
+    fb.say('', lines.length ? '' : 'היומן ריק.');
+    box.hidden = !lines.length;
+    box.textContent = lines.join('\n');
+    box.scrollTop = box.scrollHeight;
+    show.textContent = 'רענון';
+  }, { fb });
+  return section('log', 'מה התוכנה עשתה ומתי, לאיתור תקלות. אין בו סיסמאות, אבל כן שמות חשבונות. כדאי לעבור עליו לפני ששולחים אותו למישהו.', null, card(actions(show,
+    btn('העתקה', '', async () => { await load(); if (!lines.length) return fb.say('', 'היומן ריק.'); await copy(lines.join('\n'), fb); }, { fb }),
+    btn('שמירה לקובץ', '', async () => {
+      await load();
+      if (!lines.length) return fb.say('', 'היומן ריק.');
+      const saved = await saveFile('cashwatch-log.txt', lines.join('\r\n'), { type: 'text/plain', ext: '.txt', text: 'קובץ טקסט' });
+      fb.say(saved ? 'ok' : '', saved ?? 'השמירה בוטלה.');
+    }, { fb })), box, fb.el));
 }

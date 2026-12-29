@@ -36,9 +36,9 @@ scraping:
   futureMonths: 2
 
 dashboard:
-  host: 127.0.0.1         # שנה ל-0.0.0.0 רק עם dashboardPassword ב-secrets.yaml
+  host: 127.0.0.1         # גישה ממכשיר אחר דורשת סיסמה והצפנה: docs/SECURITY.md
   port: 8080
-  # publicUrl: "http://192.168.1.50:8080"   # יופיע בהודעות
+  # publicUrl: "https://mypc.example.ts.net"   # יופיע בהודעות
 
 alerts:
   reminderHours: 24       # תזכורת חוזרת על התראה פתוחה

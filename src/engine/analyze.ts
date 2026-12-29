@@ -38,6 +38,8 @@ export interface AnalyzeInput {
   confirmedCardCharges?: Set<string>;
   /** חיובים שסומנו ידנית ככאלה שעדיין לא ירדו */
   notPaidCardCharges?: Set<string>;
+  /** מועדים של הוראות קבועות שהמשתמש סימן כטופלו: occurrenceKey */
+  settledOccurrences?: Set<string>;
 }
 
 const DEFAULT_LOOKBACK = 14;
@@ -51,6 +53,8 @@ const GENERIC_CARD_LINE = /(?:כרטיס\s*(?:אשראי)?|חיוב\s*(?:אשר�
 export function cardChargeKey(sourceId: string, fundingAccount: string, date: ISODate, amount: number): string {
   return `${sourceId}|${fundingAccount}|${date}|${Math.round(amount * 100)}`;
 }
+
+export const occurrenceKey = (itemId: number, date: ISODate): string => `${itemId}|${date}`;
 
 export function makeMatcher(pattern: string | null | undefined): ((s: string) => boolean) | null {
   if (!pattern || !pattern.trim()) return null;
@@ -85,6 +89,24 @@ function signOk(kind: 'expense' | 'income', amount: number): boolean {
   return kind === 'expense' ? amount < 0 : amount > 0;
 }
 
+/** תנועה מתאימה להוראה לפי חשבון, כיוון, סכום וטקסט, בלי תאריך */
+function fitsItem(item: RecurringItem, matcher: ReturnType<typeof makeMatcher>, t: Txn): boolean {
+  return t.accountRef === item.accountId && signOk(item.kind, t.amount)
+    && Math.abs(Math.abs(t.amount) - item.amount) <= (item.amount * item.tolerancePct) / 100 + 0.5
+    && (!matcher || matcher(`${t.description} ${t.memo}`));
+}
+
+/** מחזיר לכל תנועת בנק את ההוראה הקבועה הפעילה שהיא שייכת אליה, גם בחודשים קודמים */
+export function recurringFinder(items: RecurringItem[]): (t: Txn) => number | null {
+  const active = items.filter((i) => i.active).map((item) => ({ item, matcher: makeMatcher(item.match) }));
+  return (t) => {
+    const diff = (i: RecurringItem) => Math.abs(Math.abs(t.amount) - i.amount);
+    const fits = active.filter(({ item, matcher }) => fitsItem(item, matcher, t)
+      && occurrenceDates(item, addDays(t.date, -Math.max(10, item.graceDays)), addDays(t.date, 3)).length > 0);
+    return fits.sort((a, b) => diff(a.item) - diff(b.item))[0]?.item.id ?? null;
+  };
+}
+
 export function reconcileRecurring(
   items: RecurringItem[],
   bankTxns: Txn[],
@@ -92,6 +114,7 @@ export function reconcileRecurring(
   horizonEnd: ISODate,
   lookbackDays: number,
   used: Set<string>,
+  settled: Set<string> = new Set(),
 ): Occurrence[] {
   const from = addDays(today, -lookbackDays);
   const all: Array<{ item: RecurringItem; date: ISODate }> = [];
@@ -113,14 +136,11 @@ export function reconcileRecurring(
     const matcher = makeMatcher(item.match);
     const lo = addDays(date, -3);
     const hi = today;
-    const tol = (item.amount * item.tolerancePct) / 100;
     let best: Txn | undefined;
     let bestScore = Infinity;
     for (const t of byAccount.get(item.accountId) ?? []) {
       if (used.has(t.id) || t.date < lo || t.date > hi) continue;
-      if (!signOk(item.kind, t.amount)) continue;
-      if (Math.abs(Math.abs(t.amount) - item.amount) > tol + 0.5) continue;
-      if (matcher && !matcher(`${t.description} ${t.memo}`)) continue;
+      if (!fitsItem(item, matcher, t)) continue;
       const score = Math.abs(daysBetween(date, t.date)) * 1000 + Math.abs(Math.abs(t.amount) - item.amount);
       if (score < bestScore) {
         best = t;
@@ -131,7 +151,8 @@ export function reconcileRecurring(
     if (best) {
       used.add(best.id);
       state = 'matched';
-    } else if (date > today) state = 'upcoming';
+    } else if (settled.has(occurrenceKey(item.id, date))) state = 'matched';
+    else if (date > today) state = 'upcoming';
     else if (today <= addDays(date, item.graceDays)) state = 'due';
     else state = 'missing';
     out.push({
@@ -144,6 +165,7 @@ export function reconcileRecurring(
       state,
       matchedTxnId: best?.id,
       matchedAmount: best ? Math.abs(best.amount) : undefined,
+      manual: (!best && state === 'matched') || undefined,
     });
   }
   return out;
@@ -321,7 +343,7 @@ export function analyze(input: AnalyzeInput): Analysis {
 
   // סדר חשוב: חיובי אשראי קודם (הם "תופסים" שורות בנק), ואז הוראות קבועות
   const cardCharges = buildCardCharges(today, input.cardSources, input.cardTxns, input.bankTxns, used, input.confirmedCardCharges, input.notPaidCardCharges);
-  const occurrences = reconcileRecurring(input.recurring, input.bankTxns, today, horizonEnd, lookback, used);
+  const occurrences = reconcileRecurring(input.recurring, input.bankTxns, today, horizonEnd, lookback, used, input.settledOccurrences);
 
   const tomorrow = addDays(today, 1);
   const eventsByAccount = new Map<string, ForecastEvent[]>();

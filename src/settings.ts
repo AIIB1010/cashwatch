@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
 import { configSchema, secretsSchema, type Config, type Secrets } from './config.ts';
-import { decrypt, encrypt, isPassphraseMode, loadKeyUnlessLocked, MIN_PASSPHRASE, passFilePath, shredFile, storeKeyMachineProtected, unwrapWithPassphrase, wrapWithPassphrase } from './crypto.ts';
+import { decrypt, encrypt, hasStoredKey, isPassphraseMode, loadKeyUnlessLocked, MIN_PASSPHRASE, needsStrongerWrap, passFilePath, shredFile, storeKeyMachineProtected, unwrapWithPassphrase, wrapWithPassphrase, writeFileAtomic } from './crypto.ts';
+import { Throttle, ThrottledError } from './throttle.ts';
 import { Store } from './db.ts';
 
 export function validateConfig(c: Config): void {
@@ -22,33 +23,83 @@ export class Settings {
   private cfg: Config | null = null;
   private sec: Secrets | null = null;
 
-  constructor(readonly store: Store, readonly dataDir: string, private key: Buffer | null) {}
+  /** אזהרות אבטחה להצגה במסך ההגדרות (למשל הרשאות תיקייה שלא הוגבלו) */
+  readonly warnings: string[] = [];
+  private readonly throttle: Throttle;
+  private checking = false;
 
-  /** נעול בסיסמה: פרטי ההתחברות לא נגישים עד unlock */
+  constructor(readonly store: Store, readonly dataDir: string, private key: Buffer | null, now?: () => number) {
+    this.throttle = new Throttle(now);
+    if (key) store.unlock(key);
+  }
+
+  /** נעול בסיסמה: הנתונים ופרטי ההתחברות לא נגישים עד unlock */
   get locked(): boolean { return this.key === null; }
   get passphraseMode(): boolean { return isPassphraseMode(this.dataDir); }
+  /** ב-Windows המפתח אמור להיות עטוף ב-DPAPI. קובץ גלוי אומר שהעטיפה נכשלה */
+  get keyUnprotected(): boolean { return process.platform === 'win32' && !process.env.CASHWATCH_MASTER_KEY && fs.existsSync(path.join(this.dataDir, '.keyfile')); }
 
-  unlock(passphrase: string): void {
+  /** בדיקת סיסמה אחת בכל רגע: מגביל את הזיכרון של scrypt ומונע עקיפת ההשהיה בניחושים מקבילים */
+  private async checkPassphrase(passphrase: string): Promise<{ key: Buffer; file: string }> {
+    const wait = this.throttle.waitSeconds();
+    if (wait) throw new ThrottledError(wait);
+    if (this.checking) throw new ThrottledError(1);
+    this.checking = true;
+    try {
+      const file = fs.readFileSync(passFilePath(this.dataDir), 'utf8');
+      const key = await unwrapWithPassphrase(file, passphrase);
+      this.throttle.success();
+      return { key, file };
+    } catch (e) {
+      if (e instanceof Error && e.message === 'סיסמה שגויה') this.throttle.fail();
+      throw e;
+    } finally { this.checking = false; }
+  }
+
+  async unlock(passphrase: string): Promise<void> {
     if (this.key) return;
-    this.key = unwrapWithPassphrase(fs.readFileSync(passFilePath(this.dataDir), 'utf8'), passphrase);
+    const { key, file } = await this.checkPassphrase(passphrase);
+    if (this.key) return;
+    this.store.unlock(key);
+    this.key = key;
     this.sec = null;
+    if (needsStrongerWrap(file)) {
+      try { writeFileAtomic(passFilePath(this.dataDir), await wrapWithPassphrase(key, passphrase)); }
+      catch { this.warnings.push('לא הצלחתי לחזק את קובץ הנעילה. ינסה שוב בפתיחה הבאה.'); }
+    }
   }
 
   /** מפעיל נעילה בסיסמה: המפתח עטוף בסיסמה, ונמחק כל עותק שלו שמוגן רק ע"י המחשב */
-  enablePassphrase(passphrase: string): void {
+  async enablePassphrase(passphrase: string): Promise<void> {
     if (!this.key) throw new Error('המערכת נעולה');
     if (passphrase.length < MIN_PASSPHRASE) throw new Error(`הסיסמה קצרה מדי (לפחות ${MIN_PASSPHRASE} תווים)`);
-    fs.writeFileSync(passFilePath(this.dataDir), wrapWithPassphrase(this.key, passphrase));
+    const wrapped = await wrapWithPassphrase(this.key, passphrase);
+    if (!(await unwrapWithPassphrase(wrapped, passphrase)).equals(this.key)) throw new Error('אימות הנעילה נכשל');
+    writeFileAtomic(passFilePath(this.dataDir), wrapped);
     for (const f of ['.keyfile', '.keyfile.dpapi']) { const p = path.join(this.dataDir, f); if (fs.existsSync(p)) shredFile(p); }
   }
 
-  /** מבטל נעילה בסיסמה (דורש את הסיסמה הנוכחית) וחוזר להגנת המחשב */
-  disablePassphrase(passphrase: string): void {
+  /** אימות מחדש לפני פעולה שמוציאה סיסמאות מהמערכת */
+  async verifyPassphrase(passphrase: string): Promise<void> {
     if (!this.key) throw new Error('המערכת נעולה');
-    const k = unwrapWithPassphrase(fs.readFileSync(passFilePath(this.dataDir), 'utf8'), passphrase);
-    if (!k.equals(this.key)) throw new Error('סיסמה שגויה');
+    const { key } = await this.checkPassphrase(passphrase);
+    if (!key.equals(this.key)) throw new Error('סיסמה שגויה');
+  }
+
+  /** מבטל נעילה בסיסמה (דורש את הסיסמה הנוכחית) וחוזר להגנת המחשב */
+  async disablePassphrase(passphrase: string): Promise<void> {
+    await this.verifyPassphrase(passphrase);
+    if (!this.key) throw new Error('המערכת נעולה');
     storeKeyMachineProtected(this.dataDir, this.key);
     shredFile(passFilePath(this.dataDir));
+  }
+
+  /** סגירת התוכנה: איפוס המפתחות וסגירת המסד. מחרוזות מפוענחות לא ניתנות לדריסה ב-JavaScript */
+  dispose(): void {
+    this.store.close();
+    this.key?.fill(0);
+    this.key = null;
+    this.sec = null;
   }
 
   get config(): Config {
@@ -65,7 +116,8 @@ export class Settings {
   }
 
   get secrets(): Secrets {
-    if (!this.key) return secretsSchema.parse({}); // נעול: אין גישה לסודות
+    // נעול: אין גישה לסודות. סיסמת דשבורד ממשתנה סביבה נאכפת גם כשנעול
+    if (!this.key) return secretsSchema.parse(process.env.DASHBOARD_PASSWORD ? { dashboardPassword: process.env.DASHBOARD_PASSWORD } : {});
     if (!this.sec) {
       const raw = this.store.getKv('secrets');
       const parsed = secretsSchema.parse(raw ? JSON.parse(decrypt(this.key, raw)) : {});
@@ -73,6 +125,24 @@ export class Settings {
       this.sec = parsed;
     }
     return this.sec;
+  }
+
+  /** מה שנכנס לגיבוי. סיסמת הדשבורד שייכת למחשב הזה ולא מיוצאת */
+  exportable(): { config: Config; secrets: Secrets } {
+    if (!this.key) throw new Error('המערכת נעולה');
+    const { dashboardPassword: _p, ...secrets } = this.secrets;
+    return { config: this.config, secrets };
+  }
+
+  /** שחזור מגיבוי. כתובת השרת, סיסמת הדשבורד ומאגר העדכונים נשארים של המחשב הזה */
+  restore(d: { config: Config; secrets: Secrets; tables: Record<string, Array<Record<string, unknown>>>; kv: Record<string, string> }): void {
+    if (!this.key) throw new Error('המערכת נעולה');
+    const config = configSchema.parse({ ...d.config, dashboard: this.config.dashboard, update: { ...d.config.update, repo: this.config.update.repo } });
+    validateConfig(config);
+    const secrets = secretsSchema.parse({ ...d.secrets, dashboardPassword: this.secrets.dashboardPassword });
+    this.store.restoreDump(d.tables, d.kv, JSON.stringify(config), encrypt(this.key, JSON.stringify(secrets)));
+    this.cfg = null;
+    this.sec = null;
   }
 
   get hasConfig(): boolean {
@@ -125,7 +195,12 @@ export function openSettings(opts: { dataDir?: string; configPath?: string; secr
   const dataDir = path.resolve(opts.dataDir ?? process.env.CASHWATCH_DATA ?? 'data');
   fs.mkdirSync(dataDir, { recursive: true });
   const store = new Store(path.join(dataDir, 'cashwatch.db'));
-  const settings = new Settings(store, dataDir, loadKeyUnlessLocked(dataDir));
+  let settings: Settings;
+  try {
+    // מפתח חדש היה הופך נתונים מוצפנים קיימים לאבודים בלי שמישהו ישים לב
+    if (store.dependsOnKey && !hasStoredKey(dataDir)) throw new Error(`חסר קובץ מפתח ההצפנה ב-${dataDir}, והנתונים הקיימים מוצפנים איתו. שחזר את הקובץ .keyfile.* מגיבוי, או העבר את תיקיית הנתונים למקום אחר כדי להתחיל מחדש.`);
+    settings = new Settings(store, dataDir, loadKeyUnlessLocked(dataDir));
+  } catch (e) { store.close(); throw e; }
   const imported = settings.importYaml(
     path.resolve(opts.configPath ?? process.env.CASHWATCH_CONFIG ?? 'config.yaml'),
     path.resolve(opts.secretsPath ?? process.env.CASHWATCH_SECRETS ?? 'secrets.yaml'),

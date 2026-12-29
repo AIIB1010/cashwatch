@@ -6,21 +6,28 @@ on:
     tags: ['v*']
   workflow_dispatch: {}
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
   installer:
     runs-on: windows-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     env:
       PUPPETEER_SKIP_DOWNLOAD: '1'
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22.x'
           check-latest: true
       - run: npm ci
+      # חתימות המאגר ו-provenance: מוכיח שהחבילות הגיעו מ-npm ולא שונו
+      - run: npm audit signatures
       - run: npm run typecheck
       - run: npm test
       - name: Node נייד לחבילה
@@ -58,15 +65,19 @@ jobs:
             $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
             "$h  $($_.Name)" | Set-Content -Path "$($_.FullName).sha256" -Encoding ascii
           }
+      # הוכחה שהמתקין נבנה כאן: gh attestation verify CashWatch-Setup-<גרסה>.exe --repo <owner>/<repo>
+      - uses: actions/attest@daf44fb950173508f38bd2406030372c1d1162b1 # v3
+        with:
+          subject-path: build/CashWatch-Setup-*.exe
       # הקובץ נשמר גם כ-Artifact (אם נגמרה מכסת האחסון של החשבון – ממשיכים, ה-Release מספיק)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         continue-on-error: true
         with:
           name: CashWatch-Setup
           path: build/CashWatch-Setup-*.exe
           retention-days: 7
       # Release מפורסם – נדרש כדי שהעדכון מתוך CashWatch יוכל לזהות ולהוריד אותו בלי טוקן.
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: v${{ steps.ver.outputs.version }}
           name: CashWatch ${{ steps.ver.outputs.version }}

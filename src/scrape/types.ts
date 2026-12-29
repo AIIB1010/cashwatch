@@ -19,7 +19,8 @@ export interface ScrapeRequest {
   futureMonths: number;
   timeZone: string;
   timeoutMs: number;
-  failureScreenshotDir: string;
+  /** שומר נתוני אבחון מוצפנים (הספק לא כותב קבצים בעצמו) */
+  saveDiagnostic?: (kind: 'screenshot' | 'balance' | 'invalid-amount', data: Uint8Array) => void;
   /** תיקיית פרופיל דפדפן קבועה למקור – שומרת "מכשיר מוכר" כדי שהבנק לא יבקש אימות בכל ריצה */
   profileDir: string;
   /** נשלח כשהניסיון חרג מהזמן: הספק חייב לסגור את הדפדפן מיד */
@@ -30,12 +31,16 @@ export interface ScrapeProvider {
   scrape(req: ScrapeRequest): Promise<ScrapeOutcome>;
   /** כניסה ידנית חד-פעמית בדפדפן גלוי (לא נתמך בהדגמה) */
   interactiveLogin?(o: { provider: string; profileDir: string; url?: string; onOpen?: () => void }): Promise<void>;
+  /** One Zero: שולח קוד ב-SMS ומחזיר פונקציה שמחליפה את הקוד בטוקן קבוע */
+  requestOtp?(phoneNumber: string): Promise<(code: string) => Promise<string>>;
 }
 
 /** שגיאות שאסור לנסות שוב אוטומטית – ניסיון חוזר עלול לנעול את החשבון */
-export const NO_RETRY_ERRORS = new Set(['INTERNAL', 'INVALID_DATA', 'DATA_STORE', 'INVALID_PASSWORD', 'CHANGE_PASSWORD', 'ACCOUNT_BLOCKED', 'TWO_FACTOR_RETRIEVER_MISSING', 'HUMAN_VERIFICATION_REQUIRED']);
+export const NO_RETRY_ERRORS = new Set(['INTERNAL', 'BROWSER_NOT_FOUND', 'INVALID_DATA', 'DATA_STORE', 'INVALID_PASSWORD', 'CHANGE_PASSWORD', 'ACCOUNT_BLOCKED', 'TWO_FACTOR_RETRIEVER_MISSING', 'HUMAN_VERIFICATION_REQUIRED']);
 
 export const ERROR_HINTS: Record<string, string> = {
+  BROWSER_NOT_FOUND: 'צריך דפדפן מבוסס Chromium: Edge, Chrome, Brave, Vivaldi או Opera. Firefox ו-Safari לא מתאימים לאיסוף. התקן אחד מהם ונסה שוב; הוא לא חייב להיות דפדפן ברירת המחדל.',
+  BROWSER_LAUNCH: 'הדפדפן מותקן אך לא נפתח, ולכן לא הייתה פנייה לבנק. עדכן את הדפדפן, ודא שאנטי-וירוס לא חוסם אותו ונסה שוב.',
   INVALID_PASSWORD: 'הבנק דחה את הכניסה. אם אתה בטוח שהפרטים נכונים (ואתה נכנס ידנית בהצלחה), ייתכן שהאתר השתנה: לחץ "צילום מסך של הכישלון" בהגדרות כדי לראות מה קרה. אחרת, פתח "עריכה" והקלד מחדש את הפרטים. (לא מנסים שוב אוטומטית כדי לא לנעול את החשבון.)',
   CHANGE_PASSWORD: 'הבנק דורש החלפת סיסמה. היכנס ידנית לאתר, החלף סיסמה ועדכן אותה בהגדרות.',
   ACCOUNT_BLOCKED: 'החשבון נחסם. יש לפנות לבנק/חברת האשראי.',
