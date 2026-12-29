@@ -198,11 +198,17 @@ export function createApp(ctx: AppContext, hooks: { onScheduleChange?: () => voi
     res.json({ ok: ctx.store.unconfirmCardCharge(c.sourceId, c.fundingAccount, c.date, c.amount) });
   }));
 
-  // לוגו של ספק (בנק/אשראי) – מורד פעם אחת מהאתר הרשמי ונשמר מקומית; 404 = מציגים מונוגרמה
+  // סמלים מדויקים למזרחי ולכאל כלולים בחבילה; העלאה ידנית נשארת בעדיפות. שאר הספקים משתמשים בסמל האתר.
   app.get('/api/logos/:provider', async (req, res) => {
     const provider = String(req.params.provider);
     const configured = [...ctx.config.banks, ...ctx.config.cards].some((x) => x.provider === provider);
-    const file = configured && /^[a-zA-Z]+$/.test(provider) ? await getLogo(path.join(ctx.dataDir, 'logos'), provider) : null;
+    const logoDir = path.join(ctx.dataDir, 'logos');
+    const custom = ['mizrahi', 'visaCal'].includes(provider) && fs.existsSync(path.join(logoDir, `${provider}.custom`));
+    const bundledName = provider === 'mizrahi' ? 'mizrahi.svg' : provider === 'visaCal' ? 'visaCal.png' : null;
+    const bundled = bundledName ? path.join(projectRoot(), 'web', 'logos', bundledName) : null;
+    const file = configured && /^[a-zA-Z]+$/.test(provider)
+      ? (bundled && !custom && fs.existsSync(bundled) ? bundled : await getLogo(logoDir, provider))
+      : null;
     if (!file) return void res.status(404).end();
     res.set('Cache-Control', 'private, no-cache').sendFile(path.resolve(file));
   });
@@ -211,13 +217,17 @@ export function createApp(ctx: AppContext, hooks: { onScheduleChange?: () => voi
     const provider = String(req.params.provider);
     const configured = [...ctx.config.banks, ...ctx.config.cards].some((x) => x.provider === provider);
     if (!configured || !/^[a-zA-Z]+$/.test(provider)) return void res.status(404).json({ error: 'ספק לא מוכר' });
-    if (!Buffer.isBuffer(req.body) || !saveCustomLogo(path.join(ctx.dataDir, 'logos'), provider, req.body)) return void res.status(400).json({ error: 'הקובץ אינו תמונה תקינה (PNG / ICO / JPG / GIF עד 300KB)' });
+    const logoDir = path.join(ctx.dataDir, 'logos');
+    if (!Buffer.isBuffer(req.body) || !saveCustomLogo(logoDir, provider, req.body)) return void res.status(400).json({ error: 'הקובץ אינו תמונה תקינה (PNG / ICO / JPG / GIF עד 300KB)' });
+    if (provider === 'mizrahi' || provider === 'visaCal') fs.writeFileSync(path.join(logoDir, `${provider}.custom`), 'custom');
     res.json({ ok: true });
   });
   app.delete('/api/logos/:provider', (req, res) => {
     const provider = String(req.params.provider);
     if (!/^[a-zA-Z]+$/.test(provider)) return void res.status(400).json({ error: 'ספק לא תקין' });
-    removeLogo(path.join(ctx.dataDir, 'logos'), provider);
+    const logoDir = path.join(ctx.dataDir, 'logos');
+    removeLogo(logoDir, provider);
+    if (provider === 'mizrahi' || provider === 'visaCal') fs.rmSync(path.join(logoDir, `${provider}.custom`), { force: true });
     res.json({ ok: true });
   });
 
