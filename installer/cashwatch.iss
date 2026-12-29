@@ -49,7 +49,7 @@ Name: "security"; Description: "פתח את הגדרות האבטחה כדי ל�
 
 [Run]
 Filename: "{sys}\wscript.exe"; Parameters: """{app}\windows\CashWatch.vbs"""; WorkingDir: "{app}\windows"; Description: "הפעל את CashWatch עכשיו"; Flags: postinstall nowait skipifsilent
-Filename: "{sys}\wscript.exe"; Parameters: """{app}\windows\CashWatch.vbs""" /settings"; WorkingDir: "{app}\windows"; Description: "פתח את CashWatch בהגדרות האבטחה"; Flags: postinstall nowait skipifsilent unchecked; Tasks: security
+Filename: "{sys}\wscript.exe"; Parameters: """{app}\windows\CashWatch.vbs"" /settings"; WorkingDir: "{app}\windows"; Description: "פתח את CashWatch בהגדרות האבטחה"; Flags: postinstall nowait skipifsilent unchecked; Tasks: security
 
 [UninstallRun]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\windows\stop.ps1"" -Root ""{app}"""; Flags: runhidden; RunOnceId: "StopCashWatch"
