@@ -4,7 +4,7 @@ import type { Secrets } from '../config.ts';
 import { addDays, localDate } from '../engine/dates.ts';
 import type { Store } from '../db.ts';
 import { saveDiagnostic } from '../diagnostics.ts';
-import { redact } from '../logger.ts';
+import { safeExternalError } from '../logger.ts';
 import { withBrowserLock } from './lock.ts';
 import { NO_RETRY_ERRORS, type ScrapeOutcome, type ScrapeProvider } from './types.ts';
 
@@ -151,7 +151,10 @@ async function scrapeAllLocked(deps: RunnerDeps): Promise<SourceResult[]> {
       } catch (e) {
         outcome = { ok: false, errorType: 'TIMEOUT', errorMessage: e instanceof Error ? e.message : String(e) };
       }
-      if (!outcome.ok) outcome = { ...outcome, errorMessage: redact(outcome.errorMessage, Object.values(creds)) };
+      if (!outcome.ok) {
+        const configuredAccount = src.kind === 'bank' ? config.banks.find((b) => b.id === src.id)?.accountNumber : undefined;
+        outcome = { ...outcome, errorMessage: safeExternalError(outcome.errorMessage, [...Object.values(creds), configuredAccount ?? '']) };
+      }
       store.logAttempt(src.id, new Date().toISOString(), outcome.ok, outcome.ok ? null : outcome.errorType, Date.now() - started);
       if (!outcome.ok && outcome.needsUserVerification && outcome.errorType !== 'HUMAN_VERIFICATION_REQUIRED') outcome = { ...outcome, errorType: 'HUMAN_VERIFICATION_REQUIRED' };
       const mizrahiExpiredSession = !outcome.ok && src.provider === 'mizrahi' && /Login failed with UNKNOWN_ERROR/i.test(outcome.errorMessage);
@@ -187,7 +190,7 @@ async function scrapeAllLocked(deps: RunnerDeps): Promise<SourceResult[]> {
         const pick = want ? accounts.find((a) => digits(a.accountNumber) === want) ?? accounts.find((a) => same(a.accountNumber)) : accounts.find((a) => a.balance !== undefined) ?? accounts[0];
         // בלי ניחוש: חשבון אחר היה מחליף בשקט את היתרה ואת התנועות של החשבון שנבחר
         if (!pick) throw new Error(accounts.length ? `החשבון שנבחר (${bank.accountNumber}) לא הופיע בתשובת הבנק. אפשר לבחור חשבון אחר ב"עריכה" בהגדרות.` : 'לא נמצא חשבון בתשובה מהבנק');
-        if (accounts.length > 1 && !bank.accountNumber) log(`[${src.id}] אזהרה: נמצאו ${accounts.length} חשבונות; נבחר ${pick.accountNumber}. הגדר accountNumber כדי לבחור ידנית.`);
+        if (accounts.length > 1 && !bank.accountNumber) log(`[${src.id}] אזהרה: נמצאו ${accounts.length} חשבונות; נבחר חשבון המסתיים ב-${pick.accountNumber.replace(/\D/g, '').slice(-4).padStart(4, '•')}. בחר חשבון בהגדרות כדי לבחור ידנית.`);
         accounts = [pick];
         if (pick.balance !== undefined) store.setBalance(src.id, bank.label, pick.balance, nowIso);
         else log(`[${src.id}] אזהרה: הבנק לא החזיר יתרה – אי אפשר לחשב תחזית.`);

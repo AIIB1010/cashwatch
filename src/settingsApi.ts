@@ -71,6 +71,7 @@ const generalBody = z.object({
   publicUrl: z.string().max(200).nullable().optional(),
   autoDetect: z.boolean().optional(),
   historyDays: z.number().int().min(60).max(730).optional(),
+  autoLockMinutes: z.number().int().min(0).max(480).optional(),
   timezone: z.string().refine((tz) => { try { new Intl.DateTimeFormat('en', { timeZone: tz }); return true; } catch { return false; } }, 'אזור זמן לא תקין').optional(),
 });
 
@@ -96,6 +97,11 @@ const presetFor = (address: string) => EMAIL_PRESETS[address.split('@')[1]?.toLo
 
 export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks: { onScheduleChange?: () => void } = {}): void {
   const settings = ctx.settings;
+  const verifySensitiveChange = async (value: unknown) => {
+    if (!settings?.passphraseMode) return;
+    if (typeof value !== 'string' || !value) throw new Error('נדרשת סיסמת הנעילה כדי לשנות פרטי התראות או Webhook.');
+    await settings.verifyPassphrase(value);
+  };
   const guard = async (_req: Request, res: Response, fn: () => unknown): Promise<unknown> => {
     if (!settings) return fail(res, 400, 'ההגדרות במצב הזה הן לקריאה בלבד');
     if (settings.locked) return fail(res, 423, 'המערכת נעולה בסיסמה. הזן את הסיסמה בדשבורד כדי לערוך הגדרות.');
@@ -142,7 +148,7 @@ export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks
         whatsapp: { enabled: n.whatsapp.enabled, hasKey: !!sec.pingwa?.apiKey },
       },
       api: { hasToken: hasApiToken(ctx.store), webhookUrl: c.integrations.webhookUrl, healthcheckUrl: c.healthcheckUrl ?? '', hasWebhookSecret: !!sec.webhookSecret, allowLan: c.integrations.allowLan, allowedHosts: c.dashboard.allowedHosts, headless: c.dashboard.headless, port: c.dashboard.port, host: c.dashboard.host },
-      security: { locked: !!settings?.locked, passphrase: !!settings?.passphraseMode, platform: process.platform, minPassphrase: MIN_PASSPHRASE, warnings: [...(settings?.keyUnprotected ? ['Windows לא הצליח להגן על מפתח ההצפנה, והוא שמור בקובץ רגיל. מי שמעתיק את תיקיית הנתונים יכול לקרוא אותה. הפעל מחדש את CashWatch, או הפעל נעילה בסיסמה.'] : []), ...(settings?.warnings ?? [])] },
+      security: { locked: !!settings?.locked, passphrase: !!settings?.passphraseMode, autoLockMinutes: c.security.autoLockMinutes, platform: process.platform, minPassphrase: MIN_PASSPHRASE, warnings: [...(settings?.keyUnprotected ? ['Windows לא הצליח להגן על מפתח ההצפנה, והוא שמור בקובץ רגיל. מי שמעתיק את תיקיית הנתונים יכול לקרוא אותה. הפעל מחדש את CashWatch, או הפעל נעילה בסיסמה.'] : []), ...(settings?.warnings ?? [])] },
       editable: !!settings,
       legacyDiagnostics: settings ? legacyDiagnosticFiles(ctx.dataDir).length : 0,
       legacySecretsFile: !!settings && fs.existsSync(legacySecretsPath()) && Object.keys(sec.sources).length > 0,
@@ -516,6 +522,7 @@ export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks
       if (b.publicUrl !== undefined) c.dashboard.publicUrl = b.publicUrl || undefined;
       if (b.autoDetect !== undefined) c.recurring.autoDetect = b.autoDetect;
       if (b.historyDays) c.scraping.historyDays = b.historyDays;
+      if (b.autoLockMinutes !== undefined) c.security.autoLockMinutes = b.autoLockMinutes;
     });
     hooks.onScheduleChange?.();
     res.json({ ok: true });
@@ -538,7 +545,8 @@ export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks
   // הטוקן מוצג פעם אחת בלבד (נשמר רק גיבוב). יצירה מחדש מבטלת את הקודם.
   app.post('/api/settings/api/token', (req, res) => guard(req, res, () => { res.json({ token: createApiToken(ctx.store) }); }));
   app.delete('/api/settings/api/token', (req, res) => guard(req, res, () => { revokeApiToken(ctx.store); res.json({ ok: true }); }));
-  app.put('/api/settings/api', (req, res) => guard(req, res, () => {
+  app.put('/api/settings/api', (req, res) => guard(req, res, async () => {
+    await verifySensitiveChange(req.body?.lockPassphrase);
     const b = z.object({ webhookUrl: z.string().trim().max(500).optional(), webhookSecret: z.string().max(200).nullable().optional(), healthcheckUrl: z.string().trim().max(500).optional(), headless: z.boolean().optional(), allowLan: z.boolean().optional(), allowedHosts: z.array(z.string().trim()).max(20).optional() }).parse(req.body);
     const problem = b.webhookUrl ? targetProblem(b.webhookUrl, b.allowLan ?? ctx.config.integrations.allowLan) : null;
     if (problem) throw new Error(`כתובת ה-Webhook: ${problem}`);
@@ -560,7 +568,8 @@ export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks
     res.json(await sendWebhook(url, ctx.secrets.webhookSecret, 'test', { message: 'הודעת בדיקה מ-CashWatch' }, ctx.config.integrations.allowLan));
   }));
 
-  app.put('/api/settings/notifications', (req, res) => guard(req, res, () => {
+  app.put('/api/settings/notifications', (req, res) => guard(req, res, async () => {
+    if (req.body?.email) await verifySensitiveChange(req.body?.lockPassphrase);
     const b = notifBody.parse(req.body);
     settings!.updateConfig((c) => {
       const n = c.notifications;
@@ -585,9 +594,10 @@ export function registerSettingsApi(app: express.Express, ctx: AppContext, hooks
   }));
 
   /** ניתוק ערוץ: מכבה ומוחק מהמחשב את הפרטים השמורים שלו */
-  app.delete('/api/settings/notifications/:channel', (req, res) => guard(req, res, () => {
+  app.delete('/api/settings/notifications/:channel', (req, res) => guard(req, res, async () => {
     const ch = req.params.channel;
     if (ch !== 'email' && ch !== 'whatsapp') return fail(res, 400, 'ערוץ לא מוכר');
+    if (ch === 'email') await verifySensitiveChange(req.body?.lockPassphrase);
     settings!.updateConfig((c) => {
       if (ch === 'email') c.notifications.email = { enabled: false, host: '', port: 587, secure: false, user: '', from: '', to: [] };
       else c.notifications.whatsapp = { enabled: false, to: '' };

@@ -81,6 +81,8 @@ export function createApp(ctx: AppContext, hooks: { onScheduleChange?: () => voi
 
   app.use(hostGuard(ctx));
   app.use('/api', sameOriginGuard);
+  // בדיקת זהות מקומית למגש. מונעת לפתוח בטעות שירות אחר שתפס את פורט 8080.
+  app.get('/api/health', (_req, res) => res.json({ service: 'CashWatch', version: APP_VERSION }));
 
   // API פתוח (v1) – מאומת בטוקן משלו, לכן מורכב לפני סיסמת הדשבורד
   app.use('/api/v1', apiV1Router(ctx));
@@ -303,6 +305,13 @@ export function createApp(ctx: AppContext, hooks: { onScheduleChange?: () => voi
     }
   });
 
+  // דופק מפורש מפעולות משתמש. בקשות polling של הדשבורד לא מאריכות את זמן הנעילה.
+  app.post('/api/activity', (_req, res) => {
+    if (!ctx.settings || ctx.settings.locked) return void res.status(423).json({ locked: true });
+    ctx.settings.recordActivity();
+    res.json({ ok: true });
+  });
+
   app.post('/api/run', (req, res) => {
     if (isRunning()) return void res.status(409).json({ error: 'ריצה כבר מתבצעת' });
     const failedOnly = req.body?.failedOnly === true;
@@ -465,6 +474,13 @@ export function startServer(ctx: AppContext): { close: () => void } {
   const disabled = !!process.env.CASHWATCH_NO_CATCHUP;
   const first = disabled ? null : setTimeout(tick, 90_000); // מחכים דקה וחצי אחרי עליית המחשב/הרשת
   const every = disabled ? null : setInterval(tick, 5 * 60_000);
+  const autoLock = setInterval(() => {
+    if (isRunning()) return;
+    if (ctx.settings?.lockIfIdle()) {
+      ctx.log('🔒 נעילה אוטומטית לאחר זמן חוסר פעילות');
+      void import('./notify/desktop.ts').then((m) => m.sendDesktopNotification('CashWatch ננעל', 'המערכת ננעלה אחרי זמן חוסר פעילות. פתח את CashWatch והזן את סיסמת הנעילה.')).catch(() => {});
+    }
+  }, 15_000);
   ctx.log(ctx.config.schedule.mode === 'auto' ? '⏰ מצב אוטומטי: בדיקה אחת ביום, ברגע שהמחשב דלוק' : `⏰ בדיקה בשעות קבועות: ${ctx.config.schedule.times.join(', ')} (ואם המחשב היה כבוי – ברגע שיידלק)`);
-  return { close: () => { if (first) clearTimeout(first); if (every) clearInterval(every); if (updFirst) clearTimeout(updFirst); if (updEvery) clearInterval(updEvery); server.close(); tlsServer?.close(); } };
+  return { close: () => { if (first) clearTimeout(first); if (every) clearInterval(every); clearInterval(autoLock); if (updFirst) clearTimeout(updFirst); if (updEvery) clearInterval(updEvery); server.close(); tlsServer?.close(); } };
 }

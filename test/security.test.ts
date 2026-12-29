@@ -13,7 +13,7 @@ import { createApiToken } from '../src/apiV1.ts';
 import { createContext, type AppContext } from '../src/app.ts';
 import { configSchema } from '../src/config.ts';
 import { restrictDataDir } from '../src/dataAcl.ts';
-import { makeLogger, redact } from '../src/logger.ts';
+import { makeLogger, redact, safeExternalError } from '../src/logger.ts';
 import { smtpOptions } from '../src/notify/channels.ts';
 import { MockScrapeProvider } from '../src/scrape/mock.ts';
 import { createApp, startTls } from '../src/server.ts';
@@ -56,6 +56,7 @@ async function withServer(o: { locked?: boolean; password?: string }, fn: (call:
 
 test('ארבעת המצבים: סיסמת דשבורד × נעילה', async () => {
   await withServer({}, async (call) => {
+    assert.equal((await call('GET', '/api/health')).json.service, 'CashWatch');
     const s = await call('GET', '/api/state');
     assert.equal(s.status, 200); assert.equal(s.json.locked, false); assert.ok(s.text.includes('7777.77'));
   });
@@ -82,6 +83,23 @@ test('ארבעת המצבים: סיסמת דשבורד × נעילה', async () 
     assert.equal((await call('POST', '/api/unlock', basic('dash-pass'), { passphrase: PASS })).status, 200);
     assert.equal((await call('GET', '/api/state', anon)).status, 401, 'וגם אחרי הפתיחה');
     assert.ok((await call('GET', '/api/state', basic('dash-pass'))).text.includes('7777.77'));
+  });
+});
+
+test('נעילה אוטומטית: ננעל אחרי חוסר פעילות ונפתח בסיסמה; עדכוני מייל ו-Webhook דורשים אימות מחדש', async () => {
+  await withServer({}, async (call, ctx) => {
+    await ctx.settings!.enablePassphrase(PASS);
+    ctx.settings!.updateConfig((c) => { c.security.autoLockMinutes = 5; });
+    ctx.settings!.recordActivity(1000);
+    assert.equal(ctx.settings!.lockIfIdle(1000 + 4 * 60_000), false);
+    assert.equal(ctx.settings!.lockIfIdle(1000 + 5 * 60_000), true);
+    assert.equal((await call('GET', '/api/state')).json.locked, true);
+    await ctx.settings!.unlock(PASS);
+    assert.equal((await call('PUT', '/api/settings/notifications', {}, { email: { enabled: false, address: 'a@example.com' } })).status, 400);
+    assert.equal((await call('PUT', '/api/settings/notifications', {}, { email: { enabled: false, address: 'a@example.com' }, lockPassphrase: 'wrong' })).status, 400);
+    assert.equal((await call('PUT', '/api/settings/notifications', {}, { email: { enabled: false, address: 'a@example.com' }, lockPassphrase: PASS })).status, 200);
+    assert.equal((await call('PUT', '/api/settings/api', {}, { webhookUrl: '', lockPassphrase: PASS })).status, 200);
+    assert.equal((await call('PUT', '/api/settings/api', {}, { webhookUrl: '' })).status, 400);
   });
 });
 
@@ -162,6 +180,15 @@ test('המגש ב-PowerShell חותם כרטיס שהשרת מקבל', { skip: p
     const ticket = execFileSync('powershell.exe', ['-NoProfile', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { encoding: 'utf8' }).trim();
     assert.equal((await call('GET', `/open?ticket=${ticket}`, anon)).status, 303);
   });
+});
+
+test('המגש מאמת שפורט localhost שייך ל-CashWatch ומציע הגדרות נעילה במתקין', () => {
+  const tray = fs.readFileSync(path.resolve('windows/CashWatch-Tray.ps1'), 'utf8');
+  const installer = fs.readFileSync(path.resolve('installer/cashwatch.iss'), 'utf8');
+  assert.match(tray, /\/api\/health/);
+  assert.match(tray, /service -eq 'CashWatch'/);
+  assert.match(installer, /פתח את הגדרות האבטחה כדי להגדיר סיסמת נעילה/);
+  assert.match(installer, /תיקיית הנתונים נשארה במחשב/);
 });
 
 test('סיסמת דשבורד: ניחושים מושהים עם Retry-After', async () => {
@@ -293,6 +320,9 @@ test('SMTP: בלי STARTTLS החיבור נעצר לפני שליחת הסיסמ
 
 test('יומן: סודות ידועים מוסתרים בקובץ, ומספרים קצרים לא נפגעים', () => {
   assert.equal(redact('login p4ssword-long failed 123', ['p4ssword-long', 'p4ssword', '123']), 'login ••• failed 123');
+  assert.equal(redact('request {"password":"my\\"secret\\\\value"}', ['my"secret\\value']), 'request {"password":"•••"}');
+  assert.equal(safeExternalError('Error: parse failed, data: {"Sisma":"secret"}', ['secret']), 'האתר החזיר שגיאה בתשובת ההתחברות (פרטי הבקשה הוסתרו)');
+  assert.equal(safeExternalError('First line only\nsecret and response body'), 'First line only');
   const dir = tmp(), orig = console.log; console.log = () => {};
   try { makeLogger(dir, () => ({ sources: { a: { password: 'TOPSECRET' } } }))('error for TOPSECRET'); } finally { console.log = orig; }
   const text = fs.readFileSync(path.join(dir, 'cashwatch.log'), 'utf8');

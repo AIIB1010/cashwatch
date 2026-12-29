@@ -343,16 +343,20 @@ function iconEditor(src) {
 function notificationsSection() {
   const n = S.notifications;
   /** מוחק מהמחשב את הפרטים של הערוץ. בלי זה אפשר רק לכבות אותו, והסיסמה נשארת שמורה */
-  const disconnect = (type, title) => async () => {
+  const disconnect = (type, title, reauth) => async () => {
     if (!await ask(`לנתק את ${title}?`, 'הערוץ יכובה, והפרטים השמורים שלו יימחקו מהמחשב.', 'ניתוק', { danger: true })) return;
-    await send('DELETE', `/api/settings/notifications/${type}`);
+    await send('DELETE', `/api/settings/notifications/${type}`, reauth ? { lockPassphrase: reauth.input.value } : {});
     toast('הערוץ נותק.');
     await redraw('alerts');
   };
-  const channel = (type, title, subtitle, enabled, body, collect, stored) => {
+  const channel = (type, title, subtitle, enabled, body, collect, stored, reauth = null) => {
     const fb = feedback();
     const on = h('input', { type: 'checkbox', checked: enabled, disabled: !S.editable, 'aria-label': `${title}: פעיל` });
-    const save = () => send('PUT', '/api/settings/notifications', { [type]: { enabled: on.checked, ...collect() } });
+    const save = async () => {
+      const result = await send('PUT', '/api/settings/notifications', { [type]: { enabled: on.checked, ...collect() }, ...(reauth ? { lockPassphrase: reauth.input.value } : {}) });
+      if (reauth) reauth.input.value = '';
+      return result;
+    };
     // המתג נשמר מיד. אם השמירה נכשלה הוא חוזר למצב הקודם, כדי שלא יציג משהו לא נכון
     on.addEventListener('change', async () => {
       on.disabled = true;
@@ -369,7 +373,7 @@ function notificationsSection() {
     const buttons = actions(body ? btn('שמירה', 'primary', async () => { await save(); fb.say('ok', 'נשמר.'); }, { fb }) : null,
         btn('שליחת בדיקה', '', test(null, 'נשלחה הודעת בדיקה. כדאי לוודא שהיא הגיעה.'), { fb }),
         btn('דוגמה להתראת חריגה', 'ghost', test('overdraft', 'נשלחה התראת חריגה לדוגמה.'), { fb, title: 'נוסח של חריגה צפויה, בלי קשר למצב החשבון' }),
-        stored && S.editable ? btn('ניתוק', 'small ghost', disconnect(type, title), { fb }) : null);
+        stored && S.editable ? btn('ניתוק', 'small ghost', disconnect(type, title, reauth), { fb }) : null);
     return card(
       h('div', { class: 'between' }, h('div', { class: 'acc-id' }, avatar(title), h('div', {}, h('h3', {}, title), h('p', { class: 'muted small' }, subtitle))), body ? null : buttons, switchBox(on, 'פעיל')),
       body, body ? buttons : null, fb.el);
@@ -381,6 +385,7 @@ function notificationsSection() {
   const adv = n.email.advanced;
   const eAddr = plainInput({ type: 'email', dir: 'ltr', value: n.email.address, placeholder: 'name@gmail.com', name: 'cw-email' });
   const ePass = secretInput({ placeholder: n.email.hasPassword ? KEEP : null });
+  const emailLock = S.security.passphrase ? secretInput({ autocomplete: 'current-password', required: true }) : null;
   const eHint = h('p', { class: 'muted small', role: 'status' });
   const eHost = inp({ dir: 'ltr', value: adv.host, placeholder: 'smtp.example.com' });
   const ePort = inp({ type: 'number', min: 1, max: 65535, value: adv.port });
@@ -398,6 +403,7 @@ function notificationsSection() {
   const email = channel('email', 'מייל', 'כתובת וסיסמת אפליקציה, והשאר מזוהה לבד', n.email.enabled,
     h('div', { class: 'stack tight' },
       h('div', { class: 'fields' }, field('כתובת המייל', eAddr), field('סיסמת אפליקציה', ePass, 'לא הסיסמה הרגילה של המייל')), eHint,
+      emailLock ? field('סיסמת הנעילה לאישור השינוי', emailLock) : null,
       h('details', {}, h('summary', {}, 'איך מקבלים סיסמת אפליקציה ב-Gmail'),
         h('ol', { class: 'small' },
           h('li', {}, 'מוודאים שהאימות הדו-שלבי פעיל בחשבון Google.'),
@@ -407,7 +413,7 @@ function notificationsSection() {
       h('details', {}, h('summary', {}, 'הגדרות מתקדמות'),
         h('div', { class: 'fields' }, field('שרת SMTP', eHost), field('פורט', ePort), field('שולח', eFrom), field('נמענים', eTo, 'כמה כתובות מפרידים בפסיק')),
         check(eSecure, 'חיבור מאובטח ישיר (SSL, פורט 465)'))),
-    () => ({ address: eAddr.value.trim(), password: ePass.input.value || undefined, ...(advTouched ? { host: eHost.value.trim(), port: Number(ePort.value || 587), secure: eSecure.checked, from: eFrom.value.trim(), to: eTo.value.trim() } : {}) }), n.email.hasPassword || !!n.email.address);
+    () => ({ address: eAddr.value.trim(), password: ePass.input.value || undefined, ...(advTouched ? { host: eHost.value.trim(), port: Number(ePort.value || 587), secure: eSecure.checked, from: eFrom.value.trim(), to: eTo.value.trim() } : {}) }), n.email.hasPassword || !!n.email.address, emailLock);
 
   const wKey = secretInput({ placeholder: n.whatsapp.hasKey ? KEEP : 'pw_…' });
   const whatsapp = channel('whatsapp', 'וואטסאפ (Pingwa)', 'הודעה אחת ביום לכל היותר, עד 30 בחודש', n.whatsapp.enabled,
@@ -529,6 +535,13 @@ function updatesSection() {
 function securitySection() {
   const sec = S.security;
   const fb = feedback();
+  const idle = h('select', { disabled: !S.editable, 'aria-label': 'זמן עד נעילה אוטומטית' },
+    ...options([[0, 'כבויה'], [5, '5 דקות'], [15, '15 דקות'], [30, '30 דקות'], [60, 'שעה'], [120, 'שעתיים'], [240, '4 שעות'], [480, '8 שעות']], sec.autoLockMinutes ?? 0));
+  idle.addEventListener('change', async () => {
+    const previous = sec.autoLockMinutes ?? 0;
+    try { await send('PUT', '/api/settings/general', { autoLockMinutes: Number(idle.value) }); sec.autoLockMinutes = Number(idle.value); toast('הגדרת הנעילה נשמרה.'); }
+    catch (e) { idle.value = String(previous); toast(e.message, 'bad'); }
+  });
   const p1 = secretInput({ minlength: sec.minPassphrase, required: true });
   const p2 = secretInput({ required: true });
   const cur = secretInput({ autocomplete: 'current-password', required: true });
@@ -549,6 +562,9 @@ function securitySection() {
     ? 'הנתונים מוצפנים, והמפתח קשור למשתמש ה-Windows שלך. במחשב אחר אי אפשר לפענח אותם. מומלץ גם לקבוע סיסמה ל-Windows ולהצפין את הדיסק (BitLocker).'
     : 'הנתונים מוצפנים, והמפתח נשמר בקובץ מוגן במחשב. מומלץ גם להצפין את הדיסק.', null,
     sec.warnings.map((w) => h('div', { class: 'note warn small' }, w)),
+    card(h('div', { class: 'stack tight' }, h('h3', {}, 'נעילה אוטומטית'),
+      h('p', { class: 'small muted' }, 'אחרי זמן ללא שימוש בדשבורד, CashWatch ינעל ויבקש שוב את סיסמת הנעילה. ההגדרה פעילה רק לאחר הפעלת נעילה בסיסמה; בזמן איסוף נתונים פעיל הנעילה תמתין לסיום.'),
+      field('לנעול אחרי חוסר פעילות', idle))),
     h('form', { class: 'card stack', onsubmit: (e) => { e.preventDefault(); fb.say('', ''); act(submit, sec.passphrase ? disable : enable, fb); } },
       h('div', { class: 'between' }, h('h3', {}, 'נעילה בסיסמה'), tag(sec.passphrase ? 'ok' : '', sec.passphrase ? 'פעילה' : 'כבויה')),
       h('p', { class: 'small' }, sec.passphrase ? 'המפתח לא נשמר במחשב. מי שמוצא את המחשב לא יכול לקרוא את הנתונים.' : 'לאבטחה חזקה יותר: גם מי שנכנס ל-Windows שלך לא יוכל לפתוח את הנתונים. מזינים את הסיסמה פעם אחת אחרי כל הפעלה של המחשב.'),
@@ -673,12 +689,17 @@ function apiSection() {
 
   const url = inp({ type: 'url', dir: 'ltr', maxlength: 500, value: a.webhookUrl, placeholder: 'https://example.com/hooks/cashwatch' });
   const secret = secretInput({ maxlength: 200, placeholder: a.hasWebhookSecret ? KEEP : null });
+  const hookLock = S.security.passphrase ? secretInput({ autocomplete: 'current-password', required: true }) : null;
   const ping = inp({ type: 'url', dir: 'ltr', maxlength: 500, value: a.healthcheckUrl, placeholder: 'https://hc-ping.com/…' });
   const headless = h('input', { type: 'checkbox', checked: a.headless });
   const allowLan = h('input', { type: 'checkbox', checked: a.allowLan });
   const hosts = inp({ dir: 'ltr', value: a.allowedHosts.join(', '), placeholder: 'mypc.local' });
-  const saveHook = () => send('PUT', '/api/settings/api', { webhookUrl: url.value.trim(), healthcheckUrl: ping.value.trim(), headless: headless.checked, allowLan: allowLan.checked,
-    allowedHosts: hosts.value.split(/[,\s]+/).filter(Boolean), ...(secret.input.value ? { webhookSecret: secret.input.value } : {}) });
+  const saveHook = async () => {
+    const result = await send('PUT', '/api/settings/api', { webhookUrl: url.value.trim(), healthcheckUrl: ping.value.trim(), headless: headless.checked, allowLan: allowLan.checked,
+      allowedHosts: hosts.value.split(/[,\s]+/).filter(Boolean), ...(secret.input.value ? { webhookSecret: secret.input.value } : {}), ...(hookLock ? { lockPassphrase: hookLock.input.value } : {}) });
+    if (hookLock) hookLock.input.value = '';
+    return result;
+  };
   const save = h('button', { type: 'submit', class: 'btn primary', disabled: !S.editable }, 'שמירה');
   const mcpCfg = JSON.stringify({ mcpServers: { cashwatch: { command: 'node', args: ['node_modules/tsx/dist/cli.mjs', 'src/cli.ts', 'mcp'], cwd: '<תיקיית CashWatch>', env: { CASHWATCH_URL: base, CASHWATCH_TOKEN: '<הטוקן>' } } } }, null, 2);
 
@@ -697,10 +718,11 @@ function apiSection() {
         field('כתובת היעד', url, 'כתובת באינטרנט חייבת להתחיל ב-https'),
         field('סוד לחתימה (לא חובה)', secret, 'החתימה נשלחת בכותרת X-CashWatch-Signature'),
         field('שמות מחשב מורשים (לא חובה)', hosts, 'שמות שדרכם פונים ל-CashWatch, מופרדים בפסיק. localhost וכתובות IP מורשים תמיד'),
-        field('כתובת ניטור (לא חובה)', ping, 'שירות כמו healthchecks.io שולח מייל אם CashWatch הפסיק לרוץ. לא נשלחים אליו נתונים')),
+        field('כתובת ניטור (לא חובה)', ping, 'שירות כמו healthchecks.io שולח מייל אם CashWatch הפסיק לרוץ. לא נשלחים אליו נתונים'),
+        hookLock ? field('סיסמת הנעילה לאישור השינוי', hookLock) : null),
       check(allowLan, 'לאפשר יעד ברשת הביתית, למשל Home Assistant'),
       check(headless, 'לעבוד בלי לוח בקרה, רק עם API. נכנס לתוקף אחרי הפעלה מחדש.'),
-      actions(save, a.hasWebhookSecret && S.editable ? btn('מחיקת הסוד', 'ghost', async () => { await send('PUT', '/api/settings/api', { webhookSecret: null }); toast('הסוד נמחק. ההודעות יישלחו בלי חתימה.'); await redraw('api'); }, { fb: hookSay }) : null, btn('שליחת אירוע בדיקה', '', async () => {
+      actions(save, a.hasWebhookSecret && S.editable ? btn('מחיקת הסוד', 'ghost', async () => { await send('PUT', '/api/settings/api', { webhookSecret: null, ...(hookLock ? { lockPassphrase: hookLock.input.value } : {}) }); if (hookLock) hookLock.input.value = ''; toast('הסוד נמחק. ההודעות יישלחו בלי חתימה.'); await redraw('api'); }, { fb: hookSay }) : null, btn('שליחת אירוע בדיקה', '', async () => {
         hookSay.say('', 'שולח…');
         await saveHook();
         const r = await send('POST', '/api/settings/api/webhook-test');

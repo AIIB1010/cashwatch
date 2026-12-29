@@ -123,6 +123,9 @@ export class Store {
   }
   close() { this.cache.clear(); this.stmts.clear(); this.vault?.destroy(); this.vault = null; this.db.close(); }
 
+  /** נועל את שורות המידע הרגישות בלי לסגור את חיבור SQLite; אפשר לפתוח אותו שוב עם המפתח. */
+  lock(): void { this.cache.clear(); this.vault?.destroy(); this.vault = null; }
+
   private q(sql: string): StatementSync {
     let st = this.stmts.get(sql);
     if (!st) { st = this.db.prepare(sql); this.stmts.set(sql, st); }

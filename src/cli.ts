@@ -20,6 +20,7 @@ import { ERROR_HINTS } from './scrape/types.ts';
 import { startServer } from './server.ts';
 import { openDashboardWindow } from './openApp.ts';
 import { openUrl } from './session.ts';
+import { safeExternalError } from './logger.ts';
 
 let log = (m: string) => console.log(`${new Date().toISOString().slice(11, 19)} ${m}`);
 
@@ -190,7 +191,7 @@ async function cmdTestConnection(target: string | undefined) {
     process.exit(1);
   }
   const provider = new RealScrapeProvider();
-  const mask = (n: string) => (n.length > 4 ? `…${n.slice(-4)}` : n);
+  const mask = (n: string) => `••••${n.replace(/\D/g, '').slice(-4).padStart(4, '•')}`;
   let failed = 0;
   for (const src of picked) {
     const creds = secrets.sources[src.id];
@@ -205,7 +206,7 @@ async function cmdTestConnection(target: string | undefined) {
     }).catch((e) => ({ ok: false as const, errorType: 'EXCEPTION', errorMessage: e instanceof Error ? e.message : String(e) }));
     const secs = ((Date.now() - t0) / 1000).toFixed(1);
     if (!out.ok) {
-      console.log(`❌ נכשל אחרי ${secs}ש׳: ${out.errorType} – ${out.errorMessage}`);
+      console.log(`❌ נכשל אחרי ${secs}ש׳: ${out.errorType} – ${safeExternalError(out.errorMessage, Object.values(creds))}`);
       console.log(`   ${ERROR_HINTS[out.errorType] ?? 'הרץ שוב עם --show כדי לראות את הדפדפן, או פתח את צילום הכישלון בהגדרות.'}`);
       failed++;
       continue;

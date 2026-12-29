@@ -27,6 +27,7 @@ export class Settings {
   readonly warnings: string[] = [];
   private readonly throttle: Throttle;
   private checking = false;
+  private lastActivityAt = Date.now();
 
   constructor(readonly store: Store, readonly dataDir: string, private key: Buffer | null, now?: () => number) {
     this.throttle = new Throttle(now);
@@ -38,6 +39,21 @@ export class Settings {
   get passphraseMode(): boolean { return isPassphraseMode(this.dataDir); }
   /** ב-Windows המפתח אמור להיות עטוף ב-DPAPI. קובץ גלוי אומר שהעטיפה נכשלה */
   get keyUnprotected(): boolean { return process.platform === 'win32' && !process.env.CASHWATCH_MASTER_KEY && fs.existsSync(path.join(this.dataDir, '.keyfile')); }
+
+  recordActivity(now = Date.now()): void { this.lastActivityAt = now; }
+
+  /** נועל רק אחרי שהמשתמש הפעיל נעילה בסיסמה. */
+  lockIfIdle(now = Date.now()): boolean {
+    if (!this.key || !this.passphraseMode) return false;
+    const minutes = this.config.security.autoLockMinutes;
+    if (!minutes || now - this.lastActivityAt < minutes * 60_000) return false;
+    this.store.lock();
+    this.key.fill(0);
+    this.key = null;
+    this.cfg = null;
+    this.sec = null;
+    return true;
+  }
 
   /** בדיקת סיסמה אחת בכל רגע: מגביל את הזיכרון של scrypt ומונע עקיפת ההשהיה בניחושים מקבילים */
   private async checkPassphrase(passphrase: string): Promise<{ key: Buffer; file: string }> {
@@ -63,6 +79,7 @@ export class Settings {
     this.store.unlock(key);
     this.key = key;
     this.sec = null;
+    this.recordActivity();
     if (needsStrongerWrap(file)) {
       try { writeFileAtomic(passFilePath(this.dataDir), await wrapWithPassphrase(key, passphrase)); }
       catch { this.warnings.push('לא הצלחתי לחזק את קובץ הנעילה. ינסה שוב בפתיחה הבאה.'); }
@@ -76,6 +93,7 @@ export class Settings {
     const wrapped = await wrapWithPassphrase(this.key, passphrase);
     if (!(await unwrapWithPassphrase(wrapped, passphrase)).equals(this.key)) throw new Error('אימות הנעילה נכשל');
     writeFileAtomic(passFilePath(this.dataDir), wrapped);
+    this.recordActivity();
     for (const f of ['.keyfile', '.keyfile.dpapi']) { const p = path.join(this.dataDir, f); if (fs.existsSync(p)) shredFile(p); }
   }
 

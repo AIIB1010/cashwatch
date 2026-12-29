@@ -44,8 +44,12 @@ Name: "{autodesktop}\CashWatch"; Filename: "{sys}\wscript.exe"; Parameters: """{
 Name: "{userstartup}\CashWatch"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\windows\CashWatch.vbs"""; WorkingDir: "{app}\windows"; IconFilename: "{app}\windows\cashwatch.ico"
 Name: "{group}\CashWatch"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\windows\CashWatch.vbs"""; WorkingDir: "{app}\windows"; IconFilename: "{app}\windows\cashwatch.ico"
 
+[Tasks]
+Name: "security"; Description: "פתח את הגדרות האבטחה כדי להגדיר סיסמת נעילה"; GroupDescription: "הגדרות התחלתיות:"; Flags: unchecked
+
 [Run]
 Filename: "{sys}\wscript.exe"; Parameters: """{app}\windows\CashWatch.vbs"""; WorkingDir: "{app}\windows"; Description: "הפעל את CashWatch עכשיו"; Flags: postinstall nowait skipifsilent
+Filename: "{sys}\wscript.exe"; Parameters: """{app}\windows\CashWatch.vbs""" /settings"; WorkingDir: "{app}\windows"; Description: "פתח את CashWatch בהגדרות האבטחה"; Flags: postinstall nowait skipifsilent unchecked; Tasks: security
 
 [UninstallRun]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\windows\stop.ps1"" -Root ""{app}"""; Flags: runhidden; RunOnceId: "StopCashWatch"
@@ -69,6 +73,12 @@ begin
     '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\stop.ps1') + '" -Root "' + ExpandConstant('{app}') + '"',
     '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
     Result := 'לא הצלחתי לסגור את CashWatch שפועל עכשיו. לחץ לחיצה ימנית על האייקון ליד השעון, בחר "יציאה" והפעל שוב את ההתקנה.';
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if (CurUninstallStep = usDone) and DirExists(ExpandConstant('{app}\data')) then
+    MsgBox('תיקיית הנתונים נשארה במחשב כדי לשמור על הגיבויים והנתונים שלך:' + #13#10 + ExpandConstant('{app}\data') + #13#10#13#10 + 'אם אינך זקוק לה, אפשר למחוק אותה ידנית לאחר הסרת CashWatch.', mbInformation, MB_OK);
 end;
 
 // הערה: תיקיית data נוצרת בזמן ריצה ואינה חלק מ-[Files], ולכן אינה נמחקת בהסרה או בעדכון.

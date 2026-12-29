@@ -706,3 +706,12 @@ function route() {
 }
 addEventListener('hashchange', route);
 route();
+
+// פעילות ממשית בדשבורד מאריכה את טיימר הנעילה; polling תקופתי לא נחשב שימוש.
+let lastActivitySent = 0;
+const reportActivity = () => {
+  if (!state || state.locked || Date.now() - lastActivitySent < 30_000) return;
+  lastActivitySent = Date.now();
+  void send('POST', '/api/activity').catch(() => {});
+};
+for (const type of ['pointerdown', 'keydown', 'touchstart', 'wheel']) document.addEventListener(type, reportActivity, { passive: true });

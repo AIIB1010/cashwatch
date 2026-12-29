@@ -8,6 +8,7 @@ $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $port = 8080
 # כתובת מפורשת ולא localhost: שם יכול להגיע ל-::1, ומשתמש אחר במחשב יכול להאזין שם
 $url  = "http://127.0.0.1:$port"
+$script:openSettingsAfterStart = $args -contains '--settings'
 $dataDir = if ($env:CASHWATCH_DATA) { [IO.Path]::Combine($root, $env:CASHWATCH_DATA) } else { Join-Path $root 'data' }
 
 # כרטיס כניסה חד-פעמי, חתום במפתח שרק המשתמש הזה יכול לקרוא. אותו חישוב כמו mintTicket ב-src/session.ts
@@ -27,6 +28,9 @@ function New-Ticket {
 }
 
 function Test-Server {
+  try { $r = Invoke-RestMethod -Uri "$url/api/health" -Method Get -TimeoutSec 2; return $r.service -eq 'CashWatch' } catch { return $false }
+}
+function Test-PortOpen {
   try { $c = New-Object Net.Sockets.TcpClient; $c.Connect('127.0.0.1', $port); $c.Close(); return $true } catch { return $false }
 }
 # דפדפנים שיודעים לפתוח חלון תוכנה, כולל התקנות במיקום לא רגיל. אותו סדר כמו ב-src/scrape/browsers.ts
@@ -83,7 +87,7 @@ function Open-Dashboard([string]$hash = '') {
 
 # מופע יחיד: אם כבר רץ – רק פותחים את חלון הדשבורד
 $mutex = New-Object System.Threading.Mutex($false, 'Local\CashWatchTray')
-if (-not $mutex.WaitOne(0, $false)) { Open-Dashboard; exit }
+if (-not $mutex.WaitOne(0, $false)) { if ($script:openSettingsAfterStart) { Open-Dashboard '#settings' } else { Open-Dashboard }; exit }
 
 $rt = Join-Path $root 'runtime'
 $bundled = Test-Path (Join-Path $rt 'node.exe')
@@ -176,7 +180,10 @@ $timer.add_Tick({
   if (Test-Server) {
     $timer.Stop()
     $tray.ShowBalloonTip(4000, 'CashWatch פועל ברקע', 'לחץ על האייקון במגש כדי לפתוח את הדשבורד.', 'Info')
-    Open-Dashboard
+    if ($script:openSettingsAfterStart) { Open-Dashboard '#settings' } else { Open-Dashboard }
+  } elseif (Test-PortOpen) {
+    $timer.Stop()
+    $tray.ShowBalloonTip(8000, 'CashWatch לא הצליח להיפתח', "פורט $port תפוס על ידי תוכנה אחרת. סגור אותה או שנה את הפורט בהגדרות CashWatch.", 'Error')
   } elseif ($script:tries -gt 120) {
     $timer.Stop()
     $tray.ShowBalloonTip(6000, 'CashWatch', 'השרת לא עלה. נסה להריץ start.bat כדי לראות את השגיאה.', 'Error')
@@ -189,9 +196,15 @@ $timer.Start()
 # כל 15 שניות ומפעילים מחדש רק אם תהליך השרת הקודם כבר הסתיים.
 $health = New-Object System.Windows.Forms.Timer
 $health.Interval = 15000
+$script:foreignPortWarning = $false
 $health.add_Tick({
   if (-not (Test-Server) -and (-not $script:server -or $script:server.HasExited)) {
-    Start-CashWatchServer | Out-Null
+    if (Test-PortOpen) {
+      if (-not $script:foreignPortWarning) {
+        $script:foreignPortWarning = $true
+        $tray.ShowBalloonTip(8000, 'CashWatch לא זמין', "פורט $port תפוס על ידי תוכנה אחרת. CashWatch לא יפתח את החלון שלה כאילו זה CashWatch.", 'Error')
+      }
+    } else { Start-CashWatchServer | Out-Null }
   }
 })
 $health.Start()

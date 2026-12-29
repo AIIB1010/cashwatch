@@ -109,6 +109,10 @@ export const configSchema = z.object({
     /** שמות מחשב שמותר לפנות דרכם (למשל mypc.local). localhost וכתובות IP מותרים תמיד */
     allowedHosts: z.array(z.string().regex(/^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/i, 'שם מחשב בלבד, בלי http:// ובלי פורט')).max(20).default([]),
   }).default({ host: '127.0.0.1', port: 8080, headless: false, allowedHosts: [] }),
+  security: z.object({
+    /** 0 = כבוי; אחרת נעילה בסיסמה לאחר דקות ללא פעילות משתמש בדשבורד. */
+    autoLockMinutes: z.number().int().min(0).max(480).default(0),
+  }).default({ autoLockMinutes: 0 }),
   /** עדכון גרסאות מ-GitHub Releases */
   update: z.object({ autoCheck: z.boolean().default(true), repo: z.string().default('AIIB1010/cashwatch') }).default({ autoCheck: true, repo: 'AIIB1010/cashwatch' }),
   /** חיבורים החוצה: Webhook שמקבל תנועות חדשות וסיכום ריצה (החתימה נשמרת מוצפנת בסודות) */
