@@ -28,6 +28,65 @@ export const MIZRAHI_BALANCE_INFO_V2 = String.raw`cashwatchBalanceInfo: await (a
 
 export const PATCHES: Patch[] = [
   {
+    id: 'max-multi-loan',
+    file: 'lib/scrapers/max.js',
+    // A loan can predate the history window. Keep each reported debit by its payment
+    // date, without applying fixInstallments' additional month offset or guessing a schedule.
+    from: 'const result = {\n    type: getTransactionType(rawTransaction.planName, rawTransaction.planTypeId),\n    date: (0, _moment.default)(rawTransaction.purchaseDate).toISOString(),',
+    to: String.raw`const multiLoan = ![2, 3, 5].includes(rawTransaction.planTypeId)
+    && rawTransaction.planName.replace(/[\u200e\u200f]/g, '').replace(/\s+/g, ' ').trim() === 'הלוואה ברגע למולטי';
+  if (multiLoan) {
+    const amount = rawTransaction.actualPaymentAmount;
+    const date = isPending ? rawTransaction.purchaseDate : rawTransaction.paymentDate;
+    const numeric = typeof amount === 'number' || (typeof amount === 'string' && amount.trim());
+    if (!date || !processedDate || !numeric || !Number.isFinite(Number(amount))) {
+      throw new Error('CASHWATCH_INVALID_MAX_PAYMENT');
+    }
+  }
+  const result = {
+    ...(multiLoan ? { cashwatchMultiLoan: true } : {}),
+    type: multiLoan ? _transactions2.TransactionTypes.Normal : getTransactionType(rawTransaction.planName, rawTransaction.planTypeId),
+    date: multiLoan ? processedDate : (0, _moment.default)(rawTransaction.purchaseDate).toISOString(), /* cashwatch-patch:max-multi-loan */`,
+    note: 'MAX: חיובי הלוואה ברגע למולטי לפי הסכום והמועד שדווחו',
+  },
+  {
+    id: 'max-plan-id',
+    file: 'lib/scrapers/max.js',
+    from: 'throw new Error(`Unknown transaction type ${cleanedUpTxnTypeStr}`);',
+    to: `throw new Error('Unknown transaction type ' + cleanedUpTxnTypeStr + ' (planTypeId=' +
+            (/^[0-9]{1,6}$/.test(String(planTypeId)) ? planTypeId : 'unknown') + ')'); /* cashwatch-patch:max-plan-id */`,
+    note: 'MAX: צירוף מזהה סוג התנועה לשגיאת פענוח',
+  },
+  {
+    id: 'cal-fetch-cause',
+    file: 'lib/scrapers/visa-cal.js',
+    from: 'var _fetch = require("../helpers/fetch");',
+    // The base scraper retains only error.message. Keep only a known stage and code.
+    to: `const calFetch = require("../helpers/fetch");
+var _fetch = {
+  ...calFetch,
+  async fetchPost(url, ...args) {
+    try {
+      return await calFetch.fetchPost(url, ...args);
+    } catch (error) {
+      if (error?.message !== 'fetch failed') throw error;
+      const stage = url === FRAMES_REQUEST_ENDPOINT ? 'מסגרות'
+        : url === PENDING_TRANSACTIONS_REQUEST_ENDPOINT ? 'עסקאות ממתינות'
+        : url === TRANSACTIONS_REQUEST_ENDPOINT ? 'עסקאות לחיוב' : 'נתוני כרטיס';
+      const allowed = ['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT',
+        'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET',
+        'UND_ERR_HEADERS_TIMEOUT', 'CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'ERR_TLS_CERT_ALTNAME_INVALID',
+        'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT',
+        'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'ERR_SSL_WRONG_VERSION_NUMBER'];
+      const cause = error.cause;
+      const code = [cause?.code, cause?.errors?.[0]?.code].find(c => allowed.includes(c));
+      throw new Error('CAL_FETCH ' + stage + ' (' + (code || 'fetch failed') + ')');
+    }
+  }
+}; /* cashwatch-patch:cal-fetch-cause */`,
+    note: 'כאל: זיהוי שלב הבקשה וקוד הרשת ללא פרטי כרטיס או תוכן הבקשה',
+  },
+  {
     id: 'mizrahi-balance',
     file: 'lib/scrapers/mizrahi.js',
     from: 'balance: +response.body.fields?.Yitra',

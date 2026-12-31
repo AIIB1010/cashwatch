@@ -4,8 +4,10 @@
  * אם נשתמש אז בסכום העסקה – נחשב חיוב שלא קיים. לכן: חיוב 0 בשקלים = 0.
  * חיוב 0 במטבע זר = סכום ההמרה עוד לא ידוע, ואז משתמשים בסכום המקורי כהערכה.
  */
-export function effectiveAmount(t: { chargedAmount?: number; originalAmount?: number; originalCurrency?: string; chargedCurrency?: string }): number {
+export function effectiveAmount(t: { chargedAmount?: number; originalAmount?: number; originalCurrency?: string; chargedCurrency?: string; cashwatchMultiLoan?: boolean }): number {
   const charged = Number(t.chargedAmount);
+  // סכום העסקה המקורי עלול להיות הקרן כולה. גם בחיוב אפס משתמשים רק בסכום ההחזר.
+  if (t.cashwatchMultiLoan) return charged;
   const original = Number(t.originalAmount);
   if (Number.isFinite(charged) && charged !== 0) return charged;
   if (Number.isFinite(charged) && (t.originalCurrency ?? 'ILS') === 'ILS') return 0; // פטור/חיוב אפס בשקלים

@@ -43,6 +43,27 @@ test('ריצה מלאה: איסוף, ניתוח והתראה; ריצה שניי�
   assert.equal(sent.length, 1, 'לא אמורה לצאת הודעה חוזרת באותו יום');
 });
 
+test('MAX לא מחליף נתונים מלאים בנתונים חלקיים ולא חוזר על כשל פענוח באותה ריצה', async () => {
+  const { ctx, store } = setup();
+  const opts = { only: ['max-1'], ignoreGap: true };
+  const read = () => store.getTxns('card', '2000-01-01');
+  await runDaily(ctx, 'test', opts);
+  const saved = read();
+  assert.equal(saved.length, 3);
+  const working = ctx.provider;
+  for (const errorType of ['UNSUPPORTED_TRANSACTION', 'INVALID_DATA']) {
+    ctx.provider = { scrape: async () => ({ ok: false, errorType, errorMessage: 'נתוני תנועה לא תקינים' }) };
+    const result = await runDaily(ctx, 'test', opts);
+    assert.equal(result.sources[0]?.ok, false);
+    assert.equal(result.sources[0]?.attempts, 1);
+    assert.ok(store.listSourceStatus().find(s => s.sourceId === 'max-1')?.lastError?.startsWith(errorType));
+    assert.deepEqual(read(), saved);
+  }
+  ctx.provider = working;
+  assert.equal((await runDaily(ctx, 'test', opts)).sources[0]?.ok, true);
+  assert.deepEqual(read(), saved);
+});
+
 test('כשל באיסוף ממקור אחד: שאר המקורות ממשיכים, ונשלחת התראה על הכשל', async () => {
   const { ctx, sent } = setup(['leumi']);
   const r = await runDaily(ctx, 'test');

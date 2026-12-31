@@ -156,10 +156,14 @@ async function scrapeAllLocked(deps: RunnerDeps): Promise<SourceResult[]> {
         outcome = { ...outcome, errorMessage: safeExternalError(outcome.errorMessage, [...Object.values(creds), configuredAccount ?? '']) };
       }
       store.logAttempt(src.id, new Date().toISOString(), outcome.ok, outcome.ok ? null : outcome.errorType, Date.now() - started);
-      if (!outcome.ok && outcome.needsUserVerification && outcome.errorType !== 'HUMAN_VERIFICATION_REQUIRED') outcome = { ...outcome, errorType: 'HUMAN_VERIFICATION_REQUIRED' };
-      const mizrahiExpiredSession = !outcome.ok && src.provider === 'mizrahi' && /Login failed with UNKNOWN_ERROR/i.test(outcome.errorMessage);
-      if (outcome.ok || NO_RETRY_ERRORS.has(outcome.errorType) || mizrahiExpiredSession || (deps.retryOnlyConflicts && outcome.errorType !== 'SESSION_CONFLICT')) break;
-      log(`[${src.id}] נכשל: ${outcome.errorType} – ${outcome.errorMessage}`);
+      if (outcome.ok) break;
+      if (outcome.needsUserVerification && outcome.errorType !== 'HUMAN_VERIFICATION_REQUIRED') outcome = { ...outcome, errorType: 'HUMAN_VERIFICATION_REQUIRED' };
+      const mizrahiExpiredSession = src.provider === 'mizrahi' && /Login failed with UNKNOWN_ERROR/i.test(outcome.errorMessage);
+      const stop = NO_RETRY_ERRORS.has(outcome.errorType) || mizrahiExpiredSession || (deps.retryOnlyConflicts && outcome.errorType !== 'SESSION_CONFLICT');
+      if (!stop || outcome.errorType === 'NETWORK_CAL' || outcome.errorType === 'UNSUPPORTED_TRANSACTION' || (src.provider === 'max' && outcome.errorType === 'INVALID_DATA')) {
+        log(`[${src.id}] נכשל: ${outcome.errorType} – ${outcome.errorMessage}`);
+      }
+      if (stop) break;
       const conflict = outcome.errorType === 'SESSION_CONFLICT';
       if (cancelled()) break;
       if (a < maxAttempts && !deps.fast) await wait(src, conflict ? (deps.conflictWaitSeconds ?? 300) : config.scraping.retryDelaySeconds * a, conflict ? 'הבנק עוד רואה התחברות פתוחה' : 'ניסיון נוסף');

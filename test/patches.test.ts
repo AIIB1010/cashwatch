@@ -5,6 +5,80 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
 import { applyLibraryPatches, MIZRAHI_BALANCE_INFO_V2 } from '../src/scrape/patches.ts';
+import { effectiveAmount } from '../src/scrape/amounts.ts';
+import { analyze } from '../src/engine/analyze.ts';
+import { addDays, localDate, todayIn } from '../src/engine/dates.ts';
+import type { Txn } from '../src/types.ts';
+
+const bankRequire = createRequire(createRequire(import.meta.url).resolve('israeli-bank-scrapers/package.json'));
+const zone = 'Asia/Jerusalem';
+const today = todayIn(zone);
+const due = addDays(today, 7);
+const loan = {
+  shortCardNumber: '1111', merchantName: 'MAX', planName: 'הלוואה ברגע למולטי', planTypeId: 999,
+  purchaseDate: addDays(today, -180), paymentDate: due, actualPaymentAmount: 250.25,
+  originalAmount: 6000, originalCurrency: 'ILS', paymentCurrency: 376, comments: 'תשלום 7 מתוך 24',
+};
+
+// Exercise the installed scraper's entire fetchData pipeline with a simulated browser response.
+async function maxRows(...rows: Record<string, unknown>[]): Promise<Txn[]> {
+  applyLibraryPatches();
+  const Max = bankRequire('./lib/scrapers/max.js').default;
+  const scraper = new Max({ startDate: new Date(Date.now() - 86400000), futureMonthsToScrape: 1, combineInstallments: false });
+  let delivered = false;
+  scraper.page = { evaluate: async (_fn: unknown, url: string) => {
+    if (!url.includes('getTransactionsAndGraphs')) return ['{}', 200];
+    const transactions = delivered ? [] : rows;
+    delivered = true;
+    return [JSON.stringify({ result: { transactions } }), 200];
+  } };
+  const { accounts } = await scraper.fetchData();
+  type Row = Parameters<typeof effectiveAmount>[0] & { date: string; processedDate: string; status: Txn['status']; description: string };
+  return accounts[0].txns.map((row: Row, i: number) => ({
+    id: String(i), sourceId: 'max', accountRef: '1111', amount: effectiveAmount(row), description: row.description,
+    date: localDate(row.date, zone), processedDate: localDate(row.processedDate, zone), status: row.status, memo: '',
+  }));
+}
+
+test('MAX כולל החזר של הלוואה ישנה פעם אחת בחיוב ובתחזית לצד קנייה רגילה', async () => {
+  const cardTxns = await maxRows(loan, { ...loan, purchaseDate: due, planName: 'רגילה', comments: '', actualPaymentAmount: 50 });
+  assert.equal(cardTxns.length, 2);
+  const result = analyze({
+    today, horizonDays: 30, recurring: [], bankTxns: [], cardTxns,
+    accounts: [{ id: 'a', label: 'בנק', balance: 1000, balanceAt: null, alertBelow: 0, overdraftLimit: 0 }],
+    cardSources: [{ id: 'max', label: 'MAX', fundingAccount: 'a', fundingOverrides: {}, billingDay: 10, chargeMatch: 'MAX' }],
+  });
+  assert.deepEqual(result.cardCharges.map(c => [c.date, c.txnCount, c.amount]), [[due, 2, -300.25]]);
+  assert.equal(result.accounts[0]!.minBalance, 699.75);
+});
+
+test('MAX שומר אפס וזיכוי, ומפסיק על סכום חסר, תאריך חסר או תוכנית אחרת', async () => {
+  const txns = await maxRows({ ...loan, actualPaymentAmount: 0, originalCurrency: 'USD' }, { ...loan, actualPaymentAmount: -25 });
+  assert.deepEqual(txns.map(t => t.amount || 0).sort((a, b) => a - b), [0, 25]);
+  for (const amount of [null, '', 'NaN']) await assert.rejects(maxRows({ ...loan, actualPaymentAmount: amount }), /INVALID_MAX_PAYMENT/);
+  await assert.rejects(maxRows({ ...loan, paymentDate: undefined }), /INVALID_MAX_PAYMENT/);
+  await assert.rejects(maxRows(loan, { ...loan, planName: 'לא מוכר' }), /Unknown transaction type .*planTypeId=999/);
+});
+
+test('כאל מדווחת על השלב וקוד רשת מוכר בלבד', async (t) => {
+  applyLibraryPatches();
+  const Cal = bankRequire('./lib/scrapers/visa-cal.js').default;
+  const cal = new Cal({ startDate: new Date(), futureMonthsToScrape: 1 });
+  cal.getCards = async () => [{ cardUniqueId: 'private-card' }];
+  cal.getAuthorizationHeader = async () => 'private-token';
+  let failAt = 0;
+  let step = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (step++ < failAt) return Response.json({});
+    const code = ['ENOTFOUND', 'ECONNRESET', 'private-code'][failAt];
+    throw new TypeError('fetch failed', { cause: { errors: [{ code }], message: 'private-details' } });
+  });
+  for (const message of ['מסגרות (ENOTFOUND)', 'עסקאות ממתינות (ECONNRESET)', 'עסקאות לחיוב (fetch failed)']) {
+    step = 0;
+    await assert.rejects(cal.fetchData(), { message: 'CAL_FETCH ' + message });
+    failAt++;
+  }
+});
 
 test('תיקוני הספרייה: מוחלים פעם אחת, והקובץ נשאר תקין תחבירית', () => {
   const root = path.dirname(createRequire(import.meta.url).resolve('israeli-bank-scrapers/package.json'));

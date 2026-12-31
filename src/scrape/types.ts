@@ -36,9 +36,11 @@ export interface ScrapeProvider {
 }
 
 /** שגיאות שאסור לנסות שוב אוטומטית – ניסיון חוזר עלול לנעול את החשבון */
-export const NO_RETRY_ERRORS = new Set(['INTERNAL', 'BROWSER_NOT_FOUND', 'INVALID_DATA', 'DATA_STORE', 'INVALID_PASSWORD', 'CHANGE_PASSWORD', 'ACCOUNT_BLOCKED', 'TWO_FACTOR_RETRIEVER_MISSING', 'HUMAN_VERIFICATION_REQUIRED']);
+export const NO_RETRY_ERRORS = new Set(['INTERNAL', 'BROWSER_NOT_FOUND', 'INVALID_DATA', 'UNSUPPORTED_TRANSACTION', 'DATA_STORE', 'INVALID_PASSWORD', 'CHANGE_PASSWORD', 'ACCOUNT_BLOCKED', 'TWO_FACTOR_RETRIEVER_MISSING', 'HUMAN_VERIFICATION_REQUIRED']);
 
 export const ERROR_HINTS: Record<string, string> = {
+  UNSUPPORTED_TRANSACTION: 'הכניסה הצליחה, אך סוג תנועה בכרטיס אינו מוכר. הנתונים הקודמים נשמרו. בדוק אם יש עדכון לתוכנה.',
+  NETWORK_CAL: 'בדוק עם ספק האינטרנט או מנהל הרשת אם יש גישה ל־api.cal-online.co.il. כדאי לציין את קוד השגיאה שבסוגריים.',
   BROWSER_NOT_FOUND: 'צריך דפדפן מבוסס Chromium: Edge, Chrome, Brave, Vivaldi או Opera. Firefox ו-Safari לא מתאימים לאיסוף. התקן אחד מהם ונסה שוב; הוא לא חייב להיות דפדפן ברירת המחדל.',
   BROWSER_LAUNCH: 'הדפדפן מותקן אך לא נפתח, ולכן לא הייתה פנייה לבנק. עדכן את הדפדפן, ודא שאנטי-וירוס לא חוסם אותו ונסה שוב.',
   INVALID_PASSWORD: 'הבנק דחה את הכניסה. אם אתה בטוח שהפרטים נכונים (ואתה נכנס ידנית בהצלחה), ייתכן שהאתר השתנה: לחץ "צילום מסך של הכישלון" בהגדרות כדי לראות מה קרה. אחרת, פתח "עריכה" והקלד מחדש את הפרטים. (לא מנסים שוב אוטומטית כדי לא לנעול את החשבון.)',
@@ -51,7 +53,7 @@ export const ERROR_HINTS: Record<string, string> = {
   NETWORK: 'אין גישה לאתר מהמחשב/השרת הזה. בדוק אינטרנט, ושההרצה היא מכתובת IP ישראלית (בנקים חוסמים IP מחו״ל ושרתי ענן; VPN/ענן זר ייחסם).',
   GENERIC: 'שגיאה כללית באתר. ייתכן שהאתר השתנה או חוסם את הגישה האוטומטית.',
   INTERNAL: 'תקלה בהתקנת התוכנה עצמה (לא באתר הבנק): חסר קובץ. התקן מחדש את הגרסה העדכנית (או כתוב למפתח).',
-  INVALID_DATA: 'האתר החזיר תנועה בלי סכום תקין. CashWatch שמרה את הנתונים הקודמים; אפשר לפתוח את צילום הכישלון אם הוא זמין.',
+  INVALID_DATA: 'אחת התנועות מכילה נתונים לא תקינים. CashWatch שמרה את הנתונים הקודמים.',
   DATA_STORE: 'הגירוד הסתיים אך הנתונים לא נשמרו. CashWatch שמרה את המידע הקודם; בדוק את פרטי השגיאה לפני ניסיון נוסף.',
   GENERAL_ERROR: 'שגיאה כללית. ייתכן שהאתר השתנה, או שיש חסימת אבטחה (WAF/גאו-IP).',
 };

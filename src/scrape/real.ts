@@ -17,6 +17,7 @@ export class RealScrapeProvider implements ScrapeProvider {
   }
 
   async requestOtp(phoneNumber: string): Promise<(code: string) => Promise<string>> {
+    applyLibraryPatches();
     const lib = await import('israeli-bank-scrapers');
     const scraper = lib.createScraper({ companyId: lib.CompanyTypes.oneZero, startDate: new Date() } as never);
     const sent = await scraper.triggerTwoFactorAuth(phoneNumber);
@@ -172,6 +173,15 @@ export class RealScrapeProvider implements ScrapeProvider {
     }
     if (!result.success) {
       const msg = result.errorMessage ?? '';
+      if (req.provider === 'max' && msg === 'CASHWATCH_INVALID_MAX_PAYMENT') {
+        return { ok: false, errorType: 'INVALID_DATA', errorMessage: 'MAX החזירה חיוב הלוואה בלי סכום או תאריך תקין. הנתונים הקודמים נשמרו.' };
+      }
+      if (req.provider === 'max' && msg.startsWith('Unknown transaction type ')) {
+        return { ok: false, errorType: 'UNSUPPORTED_TRANSACTION', errorMessage: msg };
+      }
+      if (req.provider === 'visaCal' && msg.startsWith('CAL_FETCH ')) {
+        return { ok: false, errorType: 'NETWORK_CAL', errorMessage: 'החיבור אל api.cal-online.co.il נכשל בעת משיכת ' + msg.slice('CAL_FETCH '.length) };
+      }
       if ((globalThis as { __cashwatchLoggedOut?: boolean }).__cashwatchLoggedOut) {
         return { ok: false, errorType: 'SESSION_CONFLICT', errorMessage: 'הבנק הציג דף יציאה (התחברות אחרת פתוחה)', failureUrl, needsUserVerification };
       }
